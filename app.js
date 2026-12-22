@@ -779,7 +779,9 @@
           return '<a class="row" href="#/acct/' + encodeURIComponent(a.name) + '"><span class="av' + (a.type === "card" ? " cc" : a.type === "wallet" ? " wallet" : "") + '">' + esc(initials(a.name)) + '</span><span class="grow"><span class="t">' + esc(a.name) + '</span><span class="s">' + (le ? "Last entry " + relDay(le) : "No entries yet") + '</span></span><span class="amt' + (a.balance < 0 ? " neg" : "") + '">' + fmt(a.balance) + '</span><span class="chev">›</span></a>';
         }).join("");
         var more = accs.length > 5 ? '<button type="button" class="more-btn" data-act="expand" data-g="' + esc(g) + '">' + (ui.expanded[g] ? "Show fewer" : "Show " + (accs.length - 5) + " more") + "</button>" : "";
-        return '<div class="grp"><div class="grp-h"><i style="background:' + groupColor(g) + '"></i><span>' + esc(g) + '</span><b class="' + (total < 0 ? "neg" : "") + '">' + fmt(total) + '</b></div><div class="card list">' + rows + more + "</div></div>";
+        var open = !(P.closedGroups || {})[g];
+        return '<div class="grp' + (open ? "" : " closed") + '"><button type="button" class="grp-h" data-act="togglegroup" data-g="' + esc(g) + '" aria-expanded="' + open + '"><i style="background:' + groupColor(g) + '"></i><span>' + esc(g) + (open ? "" : " <small>" + accs.length + "</small>") + '</span><b class="' + (total < 0 ? "neg" : "") + '">' + fmt(total) + '</b><span class="chev">' + (open ? "▾" : "▸") + "</span></button>" +
+          (open ? '<div class="card list">' + rows + more + "</div>" : "") + "</div>";
       }).join("");
     } else if (tab === "inv") {
       var inv = m.inv.slice().sort(function (a, b) {
@@ -806,7 +808,7 @@
       '<div class="pad" style="margin-top:14px"><div class="seg">' +
       '<button type="button" data-act="acctab" data-t="bank" class="' + (tab === "bank" ? "on" : "") + '">Bank &amp; cards</button>' +
       '<button type="button" data-act="acctab" data-t="inv" class="' + (tab === "inv" ? "on" : "") + '">Investments</button>' +
-      '<button type="button" data-act="acctab" data-t="loans" class="' + (tab === "loans" ? "on" : "") + '">Loans</button></div></div>' + body;
+      '<button type="button" data-act="acctab" data-t="loans" class="' + (tab === "loans" ? "on" : "") + '">Loans</button></div></div><div class="swipe" id="acct-body">' + body + "</div>";
   }
 
   function accountView(r) {
@@ -1048,6 +1050,11 @@
     fixopen: function (el) { ui.fixOpen = ui.fixOpen === el.dataset.key ? null : el.dataset.key; render(); },
     fixpick: function (el) { setCategory(el.dataset.acc, el.dataset.id, el.dataset.cat); },
     acctab: function (el) { ui.acctTab = el.dataset.t; history.replaceState(null, "", "#/accounts"); render(); },
+    togglegroup: function (el) {
+      var c = P.closedGroups = P.closedGroups || {}, g = el.dataset.g;
+      if (c[g]) delete c[g]; else c[g] = 1;
+      savePrefs(); render();
+    },
     expand: function (el) { ui.expanded[el.dataset.g] = !ui.expanded[el.dataset.g]; render(); },
     togglemonth: function (el) { ui.openMonths[el.dataset.key] = el.dataset.open !== "1"; render(); },
     edit: function (el) { go("#/edit/" + encodeURIComponent(el.dataset.acc) + "/" + encodeURIComponent(el.dataset.id)); },
@@ -1162,6 +1169,48 @@
       document.getElementById(listId).innerHTML = fresh ? fresh.innerHTML : "";
     });
   }
+
+  // ---------------------------------------------------------------- swipe between Accounts tabs
+  // Left goes to the next tab, right to the previous one. Up/down scrolling is
+  // left to the browser (touch-action: pan-y on .swipe), and touches starting
+  // at the screen edge are left to the phone's own back gesture.
+  var ACCT_TABS = ["bank", "inv", "loans"], EDGE = 24, SWIPE_MIN = 60;
+  var drag = null, swipedAt = 0;
+  function acctBody() { return document.getElementById("acct-body"); }
+  function endDrag() { var b = acctBody(); if (b) b.style.transform = ""; drag = null; }
+  document.addEventListener("touchstart", function (e) {
+    if (drag) endDrag();
+    var t = e.touches[0];
+    if (e.touches.length !== 1 || !e.target.closest("#acct-body")) return;
+    if (t.clientX < EDGE || t.clientX > window.innerWidth - EDGE) return;
+    drag = { x: t.clientX, y: t.clientY, dx: 0, on: false };
+  }, { passive: true });
+  document.addEventListener("touchmove", function (e) {
+    if (!drag) return;
+    var t = e.touches[0], dx = t.clientX - drag.x, dy = t.clientY - drag.y;
+    if (!drag.on) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (Math.abs(dx) < Math.abs(dy) * 1.5) { drag = null; return; }
+      drag.on = true;
+    }
+    drag.dx = dx;
+    var b = acctBody(), there = ACCT_TABS[ACCT_TABS.indexOf(ui.acctTab) + (dx < 0 ? 1 : -1)];
+    if (b) b.style.transform = "translateX(" + Math.round(there ? dx : dx / 5) + "px)";
+  }, { passive: true });
+  document.addEventListener("touchend", function () {
+    if (!drag) return;
+    var d = drag, next = ACCT_TABS[ACCT_TABS.indexOf(ui.acctTab) + (d.dx < 0 ? 1 : -1)];
+    endDrag();
+    if (!d.on) return;
+    swipedAt = Date.now();
+    if (Math.abs(d.dx) < SWIPE_MIN || !next || !acctBody()) return;
+    actions.acctab({ dataset: { t: next } });
+    window.scrollTo(0, 0);
+    acctBody().classList.add(d.dx < 0 ? "from-right" : "from-left");
+  });
+  document.addEventListener("touchcancel", endDrag);
+  // Lifting the finger after a swipe must not also open the row under it.
+  document.addEventListener("click", function (e) { if (Date.now() - swipedAt < 350) { e.preventDefault(); e.stopPropagation(); } }, true);
 
   document.addEventListener("click", function (e) {
     var el = e.target.closest("[data-act]");

@@ -146,10 +146,19 @@ body.adding #view { padding-bottom: 0; }
 .del-btn { width: 56px; height: 52px; border-radius: 16px; border: 1px solid #F0C9C6; background: var(--neg-bg); color: var(--neg); display: flex; align-items: center; justify-content: center; flex: none; }
 
 /* accounts */
-.grp { margin: 18px 16px 0; }
-.grp-h { padding: 0 4px 8px; display: flex; align-items: center; gap: 8px; }
+#view { overflow-x: clip; }
+.swipe { min-height: calc(100vh - 280px); touch-action: pan-y pinch-zoom; }
+.swipe.from-right { animation: slide-r 0.18s ease-out; } .swipe.from-left { animation: slide-l 0.18s ease-out; }
+@keyframes slide-r { from { transform: translateX(60px); opacity: 0.3; } }
+@keyframes slide-l { from { transform: translateX(-60px); opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .swipe { animation: none !important; } }
+.grp { margin: 8px 16px 0; }
+.grp-h { width: 100%; min-height: 44px; border: none; background: none; text-align: left; padding: 0 4px; display: flex; align-items: center; gap: 8px; }
 .grp-h i { width: 8px; height: 8px; border-radius: 50%; }
 .grp-h span { flex: 1; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--sub); }
+.grp-h small { margin-left: 4px; padding: 2px 8px; border-radius: 999px; background: var(--seg); font-size: 13px; letter-spacing: 0; }
+.grp-h .chev { flex: none; width: 14px; text-align: center; letter-spacing: 0; }
+.grp.closed { border-bottom: 1px solid var(--line); }
 .grp-h b { font-family: var(--num); font-size: 15px; }
 .grp .card { margin: 0; }
 .stripe { width: 10px; height: 36px; border-radius: 4px; flex: none; }
