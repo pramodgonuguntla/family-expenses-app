@@ -33,12 +33,12 @@
   // ---------------------------------------------------------------- state
   var D = load(CACHE_KEY, null);       // server data: accounts, categories, investments, loans, transactions
   var Q = load(QUEUE_KEY, []);         // outbox of pending changes
-  var P = load(PREF_KEY, { who: "PG", lastAccount: null });
+  var P = load(PREF_KEY, { lastAccount: null });
   var sync = { busy: false, offline: false, error: null, refreshing: false, flushes: 0 };
   var ui = {
     spendYm: null, spendMode: "spend", spendAll: false,
     catSort: "date", catSum: false, catYm: null,
-    acctTab: "bank", expanded: {}, openMonths: {},
+    acctTab: "bank", expanded: {}, openMonths: {}, entriesShown: 60,
     fixOpen: null, rec: { acct: null, value: "", result: null },
     add: null
   };
@@ -56,7 +56,10 @@
   function inr(n) { return Math.round(Math.abs(n)).toLocaleString("en-IN"); }
   function fmt(n) { n = Number(n) || 0; return (n < 0 ? "−₹" : "₹") + inr(n); }
   function fmtSigned(n) { n = Number(n) || 0; return (n > 0 ? "+₹" : n < 0 ? "−₹" : "₹") + inr(n); }
+  // For lists where money out is the normal case: plain ₹ for out, + for in.
+  function fmtOut(n) { n = Number(n) || 0; return (n > 0 ? "+₹" : "₹") + inr(n); }
   function fmtK(n) { n = Math.abs(n); if (n >= 1e7) return (n / 1e7).toFixed(2) + " Cr"; if (n >= 1e5) return (n / 1e5).toFixed(1) + "L"; if (n >= 1000) return Math.round(n / 1000) + "k"; return String(Math.round(n)); }
+  function fmtK1(n) { n = Math.abs(n); return n < 0.5 ? "—" : n >= 1000 && n < 99950 ? (n / 1000).toFixed(1) + "k" : fmtK(n); }
   function pad(n) { return (n < 10 ? "0" : "") + n; }
   function todayIso() { var d = new Date(); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
   function ymOf(iso) { return String(iso || "").slice(0, 7); }
@@ -363,10 +366,11 @@
       return;
     }
     var r = parseRoute();
-    var screens = { home: homeView, spending: spendingView, cat: categoryView, fix: fixView, accounts: accountsView, acct: accountView, reconcile: reconcileView, add: addView, edit: addView };
+    var screens = { home: homeView, entries: entriesView, spending: spendingView, cat: categoryView, fix: fixView, accounts: accountsView, acct: accountView, reconcile: reconcileView, add: addView, edit: addView };
     var fn = screens[r.name] || homeView;
-    var tab = { home: "home", spending: "spending", cat: "spending", fix: "spending", accounts: "accounts", acct: "accounts", reconcile: "home" }[r.name];
+    var tab = { home: "home", entries: "home", spending: "spending", cat: "spending", fix: "spending", accounts: "accounts", acct: "accounts", reconcile: "home" }[r.name];
     nav.hidden = r.name === "add" || r.name === "edit";
+    document.body.classList.toggle("adding", nav.hidden);
     Array.prototype.forEach.call(nav.querySelectorAll("a"), function (a) { a.classList.toggle("on", a.dataset.tab === tab); });
     view.innerHTML = fn(r);
     paintSync();
@@ -405,26 +409,21 @@
   // ---------------------------------------------------------------- home
   function homeView() {
     var m = M(), ym = curYm(), st = monthStats(ym), prev = monthStats(addYm(ym, -1)), h = health();
-    var hr = new Date().getHours();
-    var greet = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
     var now = new Date();
     var dateLine = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][now.getDay()] + ", " + now.getDate() + " " + MONTH_FULL[now.getMonth()];
-    var pg = P.who !== "NS";
     var days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     var pct = prev.spent ? Math.round(st.spent / prev.spent * 100) : 0;
     var top = st.spend.slice(0, 4).map(function (c) { return "<span>" + esc(c.name) + "<b>" + fmt(-c.net).replace("−", "") + "</b></span>"; }).join("");
-    var recent = m.household.slice(0, 5).map(function (t) { return txnRow(t); }).join("");
+    var recent = m.household.slice(0, 4).map(function (t) { return txnRow(t, { hideToday: true }); }).join("");
+    var todo = h.uncat + h.tbs, mismatch = Math.abs(h.transfer) >= 1;
+    var todoText = [todo ? todo + (todo === 1 ? " entry" : " entries") + " to sort out" : "", mismatch ? "transfers don't match" : ""].filter(Boolean).join(", ");
+    var tile = function (href, label, v) { return '<a href="' + href + '"><span>' + label + "</span><b>" + (v < -0.5 ? "−₹" : "₹") + fmtK(v) + "</b></a>"; };
     return '' +
-      '<div class="greet"><div><div class="d">' + esc(dateLine) + '</div><div class="h">' + greet + ", " + (pg ? "Pramod" : "Shruthi") + '</div></div>' +
-      '<div style="display:flex;align-items:center;gap:10px"><button id="sync" class="sync" type="button" data-act="refresh"></button>' +
-      '<button type="button" class="badge' + (pg ? "" : " ns") + '" data-act="who" aria-label="Switch name shown">' + (pg ? "PG" : "NS") + "</button></div></div>" +
+      '<div class="greet"><h1 class="h">' + esc(dateLine) + '</h1><button id="sync" class="sync" type="button" data-act="refresh"></button></div>' +
 
-      '<div class="hero"><div class="l">Net worth</div><div class="big num">' + fmt(m.net) + '</div>' +
-      '<div class="tiles">' +
-      '<a href="#/accounts"><span>Bank &amp; cash</span><span>' + fmt(m.bank) + "</span></a>" +
-      '<a href="#/accounts?tab=inv"><span>Investments</span><span>' + fmt(m.invTotal) + "</span></a>" +
-      '<a href="#/accounts"><span>Cards owed</span><span>' + fmt(m.cards) + "</span></a>" +
-      '<a href="#/accounts?tab=loans"><span>Loans</span><span>' + fmt(-m.loanTotal) + "</span></a></div></div>" +
+      '<div class="hero"><div class="l">Net worth</div><div class="big num">' + fmt(m.net) + '</div><div class="tiles">' +
+      tile("#/accounts?tab=bank", "Bank", m.bank) + tile("#/accounts?tab=inv", "Invested", m.invTotal) +
+      tile("#/accounts?tab=bank", "Cards", m.cards) + tile("#/accounts?tab=loans", "Loans", -m.loanTotal) + "</div></div>" +
 
       '<a class="card p" href="#/spending" style="display:flex;flex-direction:column;gap:10px;margin-top:12px;color:var(--ink)">' +
       '<div style="display:flex;justify-content:space-between;align-items:baseline"><b>' + MONTH_FULL[now.getMonth()] + ' so far</b><span style="font-size:13px;font-weight:600;color:var(--accent)">Details ›</span></div>' +
@@ -432,30 +431,46 @@
       (prev.spent ? '<div class="bar"><i style="width:' + Math.min(100, pct) + '%"></i></div><span class="muted" style="font-size:13px">' + pct + "% of " + MONTH_FULL[now.getMonth() === 0 ? 11 : now.getMonth() - 1] + "'s " + fmt(prev.spent) + " · day " + now.getDate() + " of " + days + "</span>" : "") +
       (top ? '<div class="kv">' + top + "</div>" : "") + "</a>" +
 
-      (h.uncat ? '<div class="label">Needs your attention</div>' +
-        '<a class="card row" href="#/fix" style="margin-top:0"><span class="cnt">' + h.uncat + '</span><span class="grow"><span class="t">Entries without a category</span><span class="s">Tap to sort them in one go</span></span><span class="chev">›</span></a>' : "") +
+      (todoText ? '<a class="warnrow" href="' + (h.uncat && !h.tbs && !mismatch ? "#/fix" : "#/reconcile") + '"><span>' + todoText.charAt(0).toUpperCase() + todoText.slice(1) + "</span>Fix ›</a>"
+        : '<a class="warnrow calm" href="#/reconcile"><span>Everything is sorted</span>Check a balance ›</a>') +
 
-      '<a class="card p" href="#/reconcile" style="display:flex;flex-direction:column;gap:12px;margin-top:12px;color:var(--ink)">' +
-      '<div style="display:flex;justify-content:space-between;align-items:baseline"><b>Reconcile</b><span style="font-size:13px;font-weight:600;color:var(--accent)">Open ›</span></div>' +
-      '<div class="stat3">' +
-      '<div class="' + (h.tbs ? "" : "ok") + '"><b>' + h.tbs + "</b><span>To Be Solved</span></div>" +
-      '<div class="' + (Math.abs(h.transfer) < 1 ? "ok" : "") + '"><b class="num">' + "₹" + fmtK(h.transfer) + "</b><span>transfers net</span></div>" +
-      '<div class="' + (h.uncat ? "" : "ok") + '"><b>' + h.uncat + "</b><span>no category</span></div></div></a>" +
-
-      '<div class="label">Latest entries<a href="#/spending">See all</a></div>' +
+      '<div class="sect"><h2>Latest entries</h2><a href="#/entries">All entries ›</a></div>' +
       '<div class="card list">' + (recent || '<div class="empty">No entries yet</div>') + "</div>";
   }
 
+  // opts: hideCat / hideDay drop what the surrounding screen already says; hideToday drops only "Today".
   function txnRow(t, opts) {
     opts = opts || {};
-    var amtCls = t.amount > 0 ? "pos" : "";
-    var sub = opts.noAccount ? catOf(t) : catOf(t) + " · " + t.account;
-    sub += " · " + relDay(t.date);
-    var right = '<span class="amt ' + amtCls + '">' + fmtSigned(t.amount).replace(/^\+₹/, "+₹") +
-      (t.pending ? '<small class="pending">Waiting to sync</small>' : opts.balance ? "<small>Bal " + fmt(t.balance) + "</small>" : "") + "</span>";
+    var day = opts.hideDay || (opts.hideToday && t.date === todayIso()) ? "" : relDay(t.date);
+    var sub = [opts.hideCat ? "" : catOf(t), t.account, day].filter(Boolean).join(", ");
     return '<button type="button" class="row" data-act="edit" data-acc="' + esc(t.account) + '" data-id="' + esc(t.id) + '">' +
-      '<span class="av' + (t.amount > 0 ? " wallet" : "") + '">' + esc(initials(catOf(t))) + "</span>" +
-      '<span class="grow"><span class="t">' + esc(t.details || catOf(t)) + '</span><span class="s">' + esc(sub) + "</span></span>" + right + "</button>";
+      '<span class="grow"><span class="t">' + esc(t.details || catOf(t)) + '</span><span class="s">' + esc(sub) + "</span></span>" +
+      '<span class="amt' + (t.amount > 0 ? " pos" : "") + '">' + fmtOut(t.amount) + (t.pending ? '<small class="pending">Waiting to sync</small>' : "") + "</span></button>";
+  }
+  // Entries under a heading per day, with that day's total. Expects newest first.
+  function dayGroups(list, opts) {
+    var groups = [];
+    list.forEach(function (t) {
+      var g = groups[groups.length - 1];
+      if (!g || g.date !== t.date) groups.push(g = { date: t.date, rows: [], sum: 0 });
+      g.rows.push(t); g.sum += t.amount;
+    });
+    return groups.map(function (g) {
+      var year = g.date && g.date.slice(0, 4) !== todayIso().slice(0, 4) ? " " + g.date.slice(0, 4) : "";
+      return '<div class="dayh"><span>' + (relDay(g.date) + year || "No date") + "</span><span>" + fmtOut(g.sum) + '</span></div><div class="card list">' +
+        g.rows.map(function (t) { return txnRow(t, Object.assign({ hideDay: true }, opts)); }).join("") + "</div>";
+    }).join("");
+  }
+
+  // ---------------------------------------------------------------- all entries
+  function entriesView() {
+    var all = M().household, shown = all.slice(0, ui.entriesShown);
+    // Finish the last day shown, so its total is right.
+    while (shown.length && shown.length < all.length && all[shown.length].date === shown[shown.length - 1].date) shown.push(all[shown.length]);
+    return '<div class="pad" style="padding-top:8px"><a class="back" href="#/home">' + icon("back") + "Home</a></div>" +
+      '<div style="padding:0 20px"><h1 style="margin:0;font-size:24px">All entries</h1></div>' +
+      (dayGroups(shown) || '<div class="empty">No entries yet</div>') +
+      (shown.length < all.length ? '<button type="button" class="more-btn" data-act="moreentries">Show older entries</button>' : "");
   }
 
   // ---------------------------------------------------------------- spending
@@ -509,7 +524,7 @@
     }).join("");
     return '<div class="sheet"><div class="sheet-h"><b>All categories</b><button type="button" class="icon-btn" data-act="closesheet" aria-label="Close">' + icon("close") + "</button></div>" +
       '<div class="sheet-body"><input class="search" id="cat-search" type="search" placeholder="Search categories" aria-label="Search categories" value="' + esc(filter || "") + '">' +
-      '<span class="muted" style="font-size:12px">Includes categories with nothing this month. Tap one for its month-by-month view.</span>' +
+      '<span class="muted" style="font-size:13px">Includes categories with nothing this month. Tap one for its month-by-month view.</span>' +
       '<div class="plain-list" id="cat-list">' + (rows || '<div class="empty">No match</div>') + "</div></div></div>";
   }
 
@@ -527,7 +542,6 @@
     var maxPos = Math.max.apply(null, vals.concat([0])), maxNeg = -Math.min.apply(null, vals.concat([0]));
     var span = (maxPos + maxNeg) || 1, CH = 64;
     var upH = Math.round(CH * maxPos / span), downH = CH - upH;
-    var avg = vals.reduce(function (s, v) { return s + v; }, 0) / 6;
     var list = all.filter(function (t) { return ymOf(t.date) === ym; });
     var net = list.reduce(function (s, t) { return s + t.amount; }, 0);
     var rows;
@@ -535,17 +549,15 @@
       var g = {}, order = [];
       list.forEach(function (t) { var k = (t.details || "").trim().toLowerCase() || "(no detail)"; if (!g[k]) { g[k] = { d: (t.details || "").trim() || "(no detail)", n: 0, a: 0 }; order.push(k); } g[k].n++; g[k].a += t.amount; });
       rows = order.map(function (k) { return g[k]; }).sort(function (a, b) { return Math.abs(b.a) - Math.abs(a.a); }).map(function (x) {
-        return '<div class="row"><span class="grow"><span class="t">' + esc(x.d) + '</span><span class="s">' + x.n + (x.n === 1 ? " entry" : " entries") + '</span></span><span class="amt">' + fmtSigned(x.a) + "</span></div>";
+        return '<div class="row"><span class="grow"><span class="t">' + esc(x.d) + '</span><span class="s">' + x.n + (x.n === 1 ? " entry" : " entries") + '</span></span><span class="amt' + (x.a > 0 ? " pos" : "") + '">' + fmtOut(x.a) + "</span></div>";
       }).join("");
     } else {
-      if (ui.catSort === "value") list = list.slice().sort(function (a, b) { return Math.abs(b.amount) - Math.abs(a.amount); });
-      rows = list.map(function (t) { return txnRow(t); }).join("");
+      rows = list.slice().sort(function (a, b) { return Math.abs(b.amount) - Math.abs(a.amount); }).map(function (t) { return txnRow(t, { hideCat: true }); }).join("");
     }
-    return '' +
-      '<div class="pad" style="padding-top:12px"><a class="back" href="#/spending">' + icon("back") + "Spending</a></div>" +
-      '<div style="padding:4px 20px 0"><h1 style="margin:0;font-size:24px">' + esc(name) + '</h1><div class="muted" style="font-size:14px">' + ymLong(ym) + ' · <b class="num ' + (net > 0 ? "pos" : "") + '" style="color:' + (net > 0 ? "var(--ok)" : "var(--ink)") + '">' + fmtSigned(net) + "</b> · " + list.length + (list.length === 1 ? " entry" : " entries") + "</div></div>" +
-      '<div class="card p" style="margin-top:14px;display:flex;flex-direction:column;gap:10px"><span class="muted" style="font-size:13px">Last 6 months · average ' + fmtSigned(avg) + ' a month</span>' +
-      '<div class="dbars">' + months.map(function (x, k) {
+    var mixed = maxPos > 0.5 && maxNeg > 0.5, big = Math.max(maxPos, maxNeg, 1);
+    // Money only ever goes one way in most categories: plain calm bars. A
+    // category with months both ways keeps the chart with a zero line.
+    var chart = mixed ? '<div class="dbars">' + months.map(function (x, k) {
         var v = vals[k], on = x === ym, h = v > 0 ? Math.round(CH * v / span) : Math.round(CH * -v / span);
         var lbl = Math.abs(v) < 0.5 ? "—" : (v > 0 ? "+" : "−") + fmtK(v);
         return '<button type="button" data-act="catmonth" data-ym="' + x + '" class="' + (on ? "on" : "") + '" aria-label="' + ymLong(x) + ", " + fmtSigned(v) + '">' +
@@ -555,12 +567,20 @@
           '<span class="down" style="height:' + downH + 'px">' + (v < 0 ? '<i class="out" style="height:' + Math.max(2, h) + 'px"></i>' : "") + "</span>" +
           '<span class="m">' + ymShort(x) + "</span></button>";
       }).join("") + "</div>" +
-      '<div class="legend"><span><i class="in"></i>Money in</span><span><i class="out"></i>Money out</span></div></div>' +
-      '<div class="pad" style="margin-top:16px;display:flex;gap:8px;align-items:center"><div class="seg" style="flex:none">' +
-      '<button type="button" data-act="catsort" data-s="date" class="' + (!ui.catSum && ui.catSort === "date" ? "on" : "") + '">Date</button>' +
-      '<button type="button" data-act="catsort" data-s="value" class="' + (!ui.catSum && ui.catSort === "value" ? "on" : "") + '">Value</button></div><span style="flex:1"></span>' +
-      '<button type="button" class="chip' + (ui.catSum ? " on" : "") + '" style="height:44px" data-act="catsum">Σ Sum</button></div>' +
-      '<div class="card list" style="margin-top:10px">' + (rows || '<div class="empty">Nothing in ' + ymLong(ym) + "</div>") + "</div>";
+      '<div class="legend"><span><i class="in"></i>Money in</span><span><i class="out"></i>Money out</span></div>'
+      : '<div class="bars">' + months.map(function (x, k) {
+        return '<button type="button" data-act="catmonth" data-ym="' + x + '" class="' + (x === ym ? "on" : "") + '" aria-label="' + ymLong(x) + ", " + fmtOut(vals[k]) + '"><span class="v">' + fmtK1(vals[k]) + '</span><span class="b" style="height:' + Math.round(Math.abs(vals[k]) / big * 64) + 'px"></span><span class="m">' + ymShort(x) + "</span></button>";
+      }).join("") + "</div>";
+    var by = ui.catSum ? "sum" : ui.catSort;
+    var none = '<div class="card list" style="margin-top:12px"><div class="empty">Nothing in ' + ymLong(ym) + "</div></div>";
+    return '' +
+      '<div class="pad" style="padding-top:8px"><a class="back" href="#/spending">' + icon("back") + "Spending</a></div>" +
+      '<div style="padding:0 20px"><h1 style="margin:0;font-size:24px">' + esc(name) + '</h1><div style="display:flex;align-items:baseline;flex-wrap:wrap;gap:0 8px"><b class="num' + (net > 0 ? " pos" : "") + '" style="font-size:30px">' + fmtOut(net) + '</b><span class="muted" style="font-size:14px">' + ymLong(ym) + ", " + list.length + (list.length === 1 ? " entry" : " entries") + "</span></div></div>" +
+      '<div class="card p" style="margin-top:12px;display:flex;flex-direction:column;gap:10px">' + chart + "</div>" +
+      '<div class="pad" style="margin-top:12px"><div class="seg">' + [["date", "By date"], ["value", "By amount"], ["sum", "By name"]].map(function (o) {
+        return '<button type="button" data-act="catsort" data-s="' + o[0] + '" class="' + (by === o[0] ? "on" : "") + '">' + o[1] + "</button>";
+      }).join("") + "</div></div>" +
+      (!list.length ? none : by === "date" ? dayGroups(list, { hideCat: true }) : '<div class="card list" style="margin-top:12px">' + rows + "</div>");
   }
 
   // ---------------------------------------------------------------- fix categories
@@ -614,7 +634,7 @@
       body = m.loans.map(function (l) {
         var lp = l.last_payment;
         return '<a class="card loan" style="margin-top:18px;display:flex;color:var(--ink)" href="#/acct/' + encodeURIComponent(l.name) + '"><div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-size:16px">' + esc(l.name) + '</b><span class="muted" style="font-size:13px">' + (l.entries || 0) + ' entries ›</span></div>' +
-          '<div><div class="muted" style="font-size:12px">Outstanding</div><div class="num neg" style="font-size:28px;font-weight:700">' + fmt(-l.outstanding) + "</div></div>" +
+          '<div><div class="muted" style="font-size:13px">Outstanding</div><div class="num neg" style="font-size:28px;font-weight:700">' + fmt(-l.outstanding) + "</div></div>" +
           (l.borrowed ? '<div class="bar"><i style="width:' + Math.max(0, Math.min(100, l.repaid_pct || 0)) + '%"></i></div><span class="muted" style="font-size:13px"><b style="color:var(--ink)">' + (l.repaid_pct || 0) + "% repaid</b> of " + fmt(l.borrowed) + " borrowed</span>" : "") +
           '<div class="two"><div><span>Last payment</span><b>' + (lp ? fmt(lp.amount) : "—") + '</b></div><div><span>Paid on</span><b>' + (lp ? dayMon(lp.date) + " " + lp.date.slice(2, 4) : "—") + "</b></div></div></a>";
       }).join("") || '<div class="empty">No loans in the Loans sheet</div>';
@@ -641,7 +661,7 @@
     var openKey = function (k, i) { var key = name + "|" + k; return key in ui.openMonths ? ui.openMonths[key] : i === 0; };
     var months = order.map(function (k, i) {
       var list = by[k], net = list.reduce(function (s, t) { return s + t.amount; }, 0), open = openKey(k, i);
-      return '<div class="card" style="margin-top:8px;overflow:hidden"><button type="button" class="mhead" data-act="togglemonth" data-key="' + esc(name + "|" + k) + '" data-open="' + (open ? 1 : 0) + '"><span class="muted" style="width:16px;font-size:12px">' + (open ? "▾" : "▸") + '</span><span class="grow"><b>' + ymLong(k) + '</b><span class="muted" style="font-size:12px">' + list.length + (list.length === 1 ? " entry" : " entries") + '</span></span><b class="num' + (net > 0 ? " pos" : "") + '">' + fmtSigned(net) + "</b></button>" +
+      return '<div class="card" style="margin-top:8px;overflow:hidden"><button type="button" class="mhead" data-act="togglemonth" data-key="' + esc(name + "|" + k) + '" data-open="' + (open ? 1 : 0) + '"><span class="muted" style="width:16px;font-size:13px">' + (open ? "▾" : "▸") + '</span><span class="grow"><b>' + ymLong(k) + '</b><span class="muted" style="font-size:13px">' + list.length + (list.length === 1 ? " entry" : " entries") + '</span></span><b class="num' + (net > 0 ? " pos" : "") + '">' + fmtSigned(net) + "</b></button>" +
         (open ? '<div class="list" style="border-top:1px solid var(--line)">' + list.map(function (t) {
           return '<button type="button" class="row" data-act="edit" data-acc="' + esc(t.account) + '" data-id="' + esc(t.id) + '"><span class="day"><b>' + (+String(t.date).slice(8, 10) || "") + "</b><span>" + (t.date ? MON[+t.date.slice(5, 7) - 1] : "") + '</span></span><span class="grow"><span class="t">' + esc(t.details || catOf(t)) + '</span><span class="s" style="color:var(--accent)">' + esc(catOf(t)) + '</span></span><span class="amt' + (t.amount > 0 ? " pos" : "") + '">' + fmtSigned(t.amount) + (t.pending ? '<small class="pending">Waiting to sync</small>' : "<small>Bal " + fmt(t.balance) + "</small>") + "</span></button>";
         }).join("") + "</div>" : "") + "</div>";
@@ -655,7 +675,7 @@
       '<div><div class="muted" style="font-size:13px">Balance</div><div class="num' + (a.balance < 0 ? " neg" : "") + '" style="font-size:32px;font-weight:700">' + fmt(a.balance) + "</div></div>" +
       '<div class="two"><div><span>Out in ' + MON[+ym.slice(5, 7) - 1] + "</span><b>" + fmt(out) + '</b></div><div><span>In / credited</span><b class="pos">' + fmtSigned(inn) + "</b></div></div>" +
       (isLoanAcct ? '<a class="btn small ghost" href="#/add?transfer=1&to=' + encodeURIComponent(name) + '" style="align-self:flex-start">Record a repayment</a></div>' : '<a class="btn small ghost" href="#/reconcile?acct=' + encodeURIComponent(name) + '" style="align-self:flex-start">Check balance</a></div>') +
-      '<div class="label">Entries by month<span style="text-transform:none;letter-spacing:0;font-weight:500;font-size:12px">Balance after each</span></div>' +
+      '<div class="label">Entries by month<span style="text-transform:none;letter-spacing:0;font-weight:500;font-size:13px">Balance after each</span></div>' +
       '<div>' + (months || '<div class="empty">No entries yet</div>') + "</div>" +
       '<div class="pad" style="margin-top:16px"><a class="btn ghost" href="#/add?acct=' + encodeURIComponent(name) + '">' + icon("plus") + "Add entry to " + esc(name) + "</a></div>";
   }
@@ -685,7 +705,7 @@
       (a ? '<div class="muted" style="font-size:13px">App says <b class="num" style="color:var(--ink)">' + (isCard ? fmt(Math.abs(a.balance)) + (a.balance <= 0 ? " owed" : " in credit") : fmt(a.balance)) + "</b></div>" : "") +
       '<label class="field">' + (isCard ? "Amount owed on the card (from the bank app or statement)" : "Balance on the bank app or statement") + '<input id="rec-val" type="text" inputmode="decimal" placeholder="0" value="' + esc(rec.value) + '"></label>' +
       '<button type="button" class="btn" data-act="compare">Compare</button>' + res + "</div>" +
-      '<div class="muted" style="font-size:12px;padding:16px 20px">Statements are still imported with the scripts on the Mac.</div>';
+      '<div class="muted" style="font-size:13px;padding:16px 20px">Statements are still imported with the scripts on the Mac.</div>';
   }
 
   // ---------------------------------------------------------------- add / edit
@@ -707,6 +727,9 @@
     if (!s.acc) s.acc = (r.q.acct && names.indexOf(r.q.acct) !== -1) ? r.q.acct : (P.lastAccount && names.indexOf(P.lastAccount) !== -1 ? P.lastAccount : names[0]);
     s.from = s.acc; s.to = names.filter(function (n) { return n !== s.acc; })[0];
     if (r.q.transfer) { s.kind = "transfer"; if (r.q.to) s.to = r.q.to; if (s.from === s.to) s.from = names[0]; }
+    // Chips are fixed when the screen opens, so they don't move as you tap.
+    s.accList = [s.acc].concat(topAccounts(4).filter(function (n) { return n !== s.acc; })).slice(0, 2);
+    s.toList = [s.to].concat(topAccounts(4).filter(function (n) { return n !== s.to; })).slice(0, 2);
     ui.add = s; return s;
   }
   function amtLabel(s) {
@@ -718,28 +741,25 @@
     if (s.edit) return "Save changes";
     var a = amtLabel(s);
     if (s.kind === "transfer") return "Move " + a + (s.from && s.to ? " · " + s.from + " → " + s.to : "");
-    return "Save " + a + (s.cat ? " · " + s.cat : "");
+    return "Save " + a + (s.cat ? " · " + s.cat : s.amt ? ", no category" : "");
   }
   function addView(r) {
     var s = startAdd(r);
     if (r.name === "edit" && !s.edit) return '<div class="add"><div class="add-top"><a class="icon-btn" href="#/home" aria-label="Close">' + icon("close") + '</a></div><div class="empty">That entry has changed or is gone. Go back and open it again.</div></div>';
     var chip = function (on) { return "chip" + (on ? " on" : ""); };
     var kinds = s.edit ? [["spend", "Spend"], ["income", "Income"]] : [["spend", "Spend"], ["income", "Income"], ["transfer", "Transfer"]];
-    var cats = topCategories(s.kind === "income" ? "income" : "spend", 8);
-    if (s.cat && cats.indexOf(s.cat) === -1) cats.unshift(s.cat);
-    var accs = topAccounts(12);
-    if (s.acc && accs.indexOf(s.acc) === -1) accs.unshift(s.acc);
-    var toList = accs.slice(0, 8);
-    if (s.to && toList.indexOf(s.to) === -1) toList.unshift(s.to);
+    var cats = topCategories(s.kind === "income" ? "income" : "spend", 6);
+    if (s.cat && cats.indexOf(s.cat) === -1) cats = [s.cat].concat(cats.slice(0, 5));
     var accChips = function (field, list) {
+      if (s[field] && list.indexOf(s[field]) === -1) list = [s[field]].concat(list.slice(0, 1));
       return '<div class="chips">' + list.map(function (n) { return '<button type="button" class="' + chip(s[field] === n) + '" data-act="pick" data-f="' + field + '" data-v="' + esc(n) + '">' + esc(n) + "</button>"; }).join("") +
-        '<button type="button" class="chip more" data-act="acctpicker" data-f="' + field + '">All…</button></div>';
+        '<button type="button" class="chip more" data-act="acctpicker" data-f="' + field + '">All ›</button></div>';
     };
     var middle = s.kind === "transfer"
-      ? '<div class="sec"><span class="k">From</span>' + accChips("from", accs.slice(0, 8)) + '</div><div style="display:flex;justify-content:center;padding-top:8px;color:var(--sub)">' + icon("down") + '</div><div class="sec" style="padding-top:0"><span class="k">To</span>' + accChips("to", toList) + "</div>"
-      : '<div class="sec"><span class="k">Category · your most used</span><div class="chips">' + cats.map(function (c) { return '<button type="button" class="' + chip(s.cat === c) + '" data-act="pick" data-f="cat" data-v="' + esc(c) + '">' + esc(c) + "</button>"; }).join("") +
-        '<button type="button" class="chip more" data-act="catpicker" data-for="add">All…</button></div></div>' +
-        '<div class="sec" style="padding-top:14px"><span class="k">Account · most used</span>' + accChips("acc", accs) + "</div>";
+      ? '<div class="sec"><span class="k">From</span>' + accChips("from", s.accList) + '</div><div class="sec"><span class="k">To</span>' + accChips("to", s.toList) + "</div>"
+      : '<div class="sec"><span class="k">Category</span><div class="chips">' + cats.map(function (c) { return '<button type="button" class="' + chip(s.cat === c) + '" data-act="pick" data-f="cat" data-v="' + esc(c) + '">' + esc(c) + "</button>"; }).join("") +
+        '<button type="button" class="chip more" data-act="catpicker" data-for="add">All ›</button></div></div>' +
+        '<div class="sec"><span class="k">' + (s.kind === "income" ? "Paid into" : "Paid from") + "</span>" + accChips("acc", s.accList) + "</div>";
     var d = s.date === todayIso() ? "Today" : dayMon(s.date);
     return '<div class="add">' +
       '<div class="add-top"><button type="button" class="icon-btn" data-act="closeadd" aria-label="Close">' + icon("close") + "</button>" +
@@ -748,9 +768,9 @@
       '<div class="amount"><div class="num" id="amt" style="color:' + (s.kind === "income" ? "var(--ok)" : "var(--ink)") + '">' + amtLabel(s) + "</div>" +
       '<input id="add-details" type="text" placeholder="Details (optional)" aria-label="Details (optional)" value="' + esc(s.details) + '" autocomplete="off"></div>' +
       middle +
-      '<div class="keys">' + ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "del"].map(function (k) { return '<button type="button" data-act="key" data-k="' + k + '" aria-label="' + (k === "del" ? "Delete digit" : k) + '">' + (k === "del" ? "⌫" : k) + "</button>"; }).join("") + "</div>" +
+      '<div class="add-bottom"><div class="keys">' + ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "del"].map(function (k) { return '<button type="button" data-act="key" data-k="' + k + '" aria-label="' + (k === "del" ? "Delete digit" : k) + '">' + (k === "del" ? "⌫" : k) + "</button>"; }).join("") + "</div>" +
       '<div class="add-actions">' + (s.edit ? '<button type="button" class="del-btn" data-act="delete" aria-label="Delete entry">' + icon("trash") + "</button>" : "") +
-      '<button type="button" class="btn" id="save-btn" data-act="save">' + esc(saveLabel(s)) + "</button></div></div>";
+      '<button type="button" class="btn" id="save-btn" data-act="save">' + esc(saveLabel(s)) + "</button></div></div></div>";
   }
   function paintAmount() {
     var s = ui.add; if (!s) return;
@@ -809,14 +829,18 @@
   function closeSheet() { var el = document.getElementById("sheet"); el.hidden = true; el.innerHTML = ""; }
   var pickerCtx = null;
   function catPickerSheet(filter) {
-    var f = (filter || "").toLowerCase();
-    var names = allCategoryNames().filter(function (n) { return !NOT_PICKABLE[n] && (!f || n.toLowerCase().indexOf(f) !== -1); });
+    var typed = (filter || "").trim(), f = typed.toLowerCase();
+    var every = allCategoryNames();
+    var names = every.filter(function (n) { return !NOT_PICKABLE[n] && (!f || n.toLowerCase().indexOf(f) !== -1); });
+    var exists = every.some(function (n) { return n.toLowerCase() === f; });
+    var kind = ui.add && ui.add.kind === "income" ? "income" : "spend";
+    var body = (f ? "" : '<span class="k">Used most</span><div class="chips">' + topCategories(kind, 7).map(function (n) { return '<button type="button" class="chip" data-act="pickercat" data-v="' + esc(n) + '">' + esc(n) + "</button>"; }).join("") + '</div><span class="k" style="margin-top:18px">All categories</span>') +
+      (names.length ? '<div class="plain-list">' + names.map(function (n) { return '<button type="button" class="row" data-act="pickercat" data-v="' + esc(n) + '"><span class="grow"><span class="t">' + esc(n) + "</span></span></button>"; }).join("") + "</div>" : "") +
+      (f && !exists ? '<div class="newcat"><b>Add “' + esc(typed) + '” as a new category</b><label class="field">Group<select id="newcat-group">' + CAT_GROUPS.map(function (g) { return "<option" + (g === (kind === "income" ? "Income" : "Monthly") ? " selected" : "") + ">" + g + "</option>"; }).join("") + "</select></label>" +
+        '<button type="button" class="btn" data-act="newcat">Add and use it</button></div>' : "");
     return '<div class="sheet"><div class="sheet-h"><b>Pick a category</b><button type="button" class="icon-btn" data-act="closesheet" aria-label="Close">' + icon("close") + "</button></div>" +
-      '<div class="sheet-body"><input class="search" id="picker-search" type="search" placeholder="Search" aria-label="Search categories" value="' + esc(filter || "") + '">' +
-      '<div class="plain-list" id="picker-list">' + names.map(function (n) { return '<button type="button" class="row" data-act="pickercat" data-v="' + esc(n) + '"><span class="grow"><span class="t">' + esc(n) + "</span></span></button>"; }).join("") + "</div>" +
-      '<div style="display:flex;flex-direction:column;gap:8px;padding-top:8px"><b>New category</b><input class="search" id="newcat-name" placeholder="Name" aria-label="New category name">' +
-      '<select class="search" id="newcat-group" aria-label="Group">' + CAT_GROUPS.map(function (g) { return "<option>" + g + "</option>"; }).join("") + "</select>" +
-      '<button type="button" class="btn small" data-act="newcat">Add and use it</button></div></div></div>';
+      '<div class="sheet-body"><input class="search" id="picker-search" type="search" placeholder="Search or add a category" aria-label="Search or add a category" autocomplete="off" value="' + esc(filter || "") + '">' +
+      '<div id="picker-list">' + body + "</div></div></div>";
   }
   function acctPickerSheet(field) {
     return '<div class="sheet"><div class="sheet-h"><b>Pick an account</b><button type="button" class="icon-btn" data-act="closesheet" aria-label="Close">' + icon("close") + "</button></div>" +
@@ -825,7 +849,7 @@
   function formSheet(title, fields, submitAct, extra) {
     return '<div class="sheet"><div class="sheet-h"><b>' + esc(title) + '</b><button type="button" class="icon-btn" data-act="closesheet" aria-label="Close">' + icon("close") + "</button></div>" +
       '<div class="sheet-body">' + fields + '<button type="button" class="btn" data-act="' + submitAct + '">Save</button>' + (extra || "") +
-      '<span class="muted" style="font-size:12px">This saves straight to the Sheet, so it needs a connection.</span></div></div>';
+      '<span class="muted" style="font-size:13px">This saves straight to the Sheet, so it needs a connection.</span></div></div>';
   }
   function sel(id, label, opts, val) { return '<label class="field">' + label + '<select id="' + id + '">' + opts.map(function (o) { return "<option" + (o === val ? " selected" : "") + ">" + esc(o) + "</option>"; }).join("") + "</select></label>"; }
   function inp(id, label, val, type) { return '<label class="field">' + label + '<input id="' + id + '" type="' + (type || "text") + '" value="' + esc(val == null ? "" : val) + '"' + (type === "number" ? ' inputmode="decimal"' : "") + "></label>"; }
@@ -840,7 +864,7 @@
   // ---------------------------------------------------------------- events
   var actions = {
     refresh: function () { sync.error = null; flush(); refresh(); },
-    who: function () { P.who = P.who === "NS" ? "PG" : "NS"; savePrefs(); render(); },
+    moreentries: function () { ui.entriesShown += 60; render(); },
     month: function (el) { var cur = curYm(), ym = addYm(ui.spendYm || cur, +el.dataset.d); if (ym > cur) return; ui.spendYm = ym; ui.spendAll = false; render(); },
     pickmonth: function (el) { ui.spendYm = el.dataset.ym; ui.spendAll = false; render(); },
     mode: function (el) { ui.spendMode = el.dataset.m; ui.spendAll = false; render(); },
@@ -848,8 +872,7 @@
     allcats: function () { openSheet(allCatsSheet("")); bindSearch("cat-search", "cat-list", function (v) { return allCatsSheet(v); }); },
     closesheet: function () { closeSheet(); },
     catmonth: function (el) { var r = parseRoute(); history.replaceState(null, "", "#/cat/" + encodeURIComponent(r.arg) + "?ym=" + el.dataset.ym); render(); },
-    catsort: function (el) { ui.catSort = el.dataset.s; ui.catSum = false; render(); },
-    catsum: function () { ui.catSum = !ui.catSum; render(); },
+    catsort: function (el) { ui.catSum = el.dataset.s === "sum"; if (!ui.catSum) ui.catSort = el.dataset.s; render(); },
     fixopen: function (el) { ui.fixOpen = ui.fixOpen === el.dataset.key ? null : el.dataset.key; render(); },
     fixpick: function (el) { setCategory(el.dataset.acc, el.dataset.id, el.dataset.cat); },
     acctab: function (el) { ui.acctTab = el.dataset.t; history.replaceState(null, "", "#/accounts"); render(); },
@@ -857,7 +880,7 @@
     togglemonth: function (el) { ui.openMonths[el.dataset.key] = el.dataset.open !== "1"; render(); },
     edit: function (el) { go("#/edit/" + encodeURIComponent(el.dataset.acc) + "/" + encodeURIComponent(el.dataset.id)); },
     closeadd: function () { ui.add = null; if (inApp) history.back(); else location.replace("#/home"); },
-    kind: function (el) { var s = ui.add; s.kind = el.dataset.k; if (s.kind !== "transfer") { var c = topCategories(s.kind === "income" ? "income" : "spend", 8); if (s.cat && c.indexOf(s.cat) === -1 && !s.edit) s.cat = null; } keepDetails(); render(); },
+    kind: function (el) { var s = ui.add; s.kind = el.dataset.k; if (s.kind !== "transfer") { var c = topCategories(s.kind === "income" ? "income" : "spend", 6); if (s.cat && c.indexOf(s.cat) === -1 && !s.edit) s.cat = null; } keepDetails(); render(); },
     pick: function (el) { var s = ui.add; s[el.dataset.f] = el.dataset.v; keepDetails(); render(); },
     key: function (el) {
       var s = ui.add, k = el.dataset.k, a = s.amt;
@@ -875,7 +898,7 @@
     },
     pickercat: function (el) { useCategory(el.dataset.v); },
     newcat: function () {
-      var n = (document.getElementById("newcat-name").value || "").trim();
+      var n = (document.getElementById("picker-search").value || "").trim();
       var g = document.getElementById("newcat-group").value;
       if (!n) { toast("Type a name"); return; }
       if (!allCategoryNames().some(function (x) { return x.toLowerCase() === n.toLowerCase(); })) enqueue("add_category", { name: n, group_name: g });
