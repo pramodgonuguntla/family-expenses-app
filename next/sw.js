@@ -1,7 +1,7 @@
 // Network-first for the app files, cache as the offline fallback -- a deploy
 // reaches phones on the next open, and the app still opens with no signal.
 // Data never goes through here: it lives in the page's own storage.
-const CACHE = "expenses-next-v4";
+const CACHE = "expenses-next-v5";
 const SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.json", "../config.js", "../icon.svg"];
 
 self.addEventListener("install", (e) => {
