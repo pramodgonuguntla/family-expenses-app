@@ -631,10 +631,11 @@
   function openRow(key, name, list, ym) {
     if (!list.length) return "";
     var open = ui.spendOpen[key];
-    return '<div><button type="button" class="row" data-act="spendopen" data-key="' + key + '" aria-expanded="' + !!open + '"><span class="grow"><span class="t">' + name + '</span><span class="s">' + esc(list.map(function (x) { return x.name; }).join(", ")) + '</span></span><span class="amt' + (key === "income" ? " pos" : "") + '">' + fmt(total(list)) + '</span><span class="chev">' + (open ? "▾" : "▸") + "</span></button>" + (open ? subRows(list, ym) : "") + "</div>";
+    return '<div><button type="button" class="row" data-act="spendopen" data-key="' + key + '" aria-expanded="' + !!open + '"><span class="grow"><span class="t">' + name + '</span><span class="s">' + esc(list.map(function (x) { return x.name; }).join(", ")) + '</span></span><span class="amt' + (key === "income" ? " pos" : "") + '">' + fmt(total(list)) + '</span><span class="chev">' + (open ? "▾" : "▸") + "</span></button>" + (open ? subRows(list, ym, key === "income" ? "Total money in" : "Total") : "") + "</div>";
   }
-  function subRows(list, ym) {
-    return '<div class="subs">' + list.map(function (x) { return '<a href="' + catHref(x.name, ym) + '"><span>' + esc(x.name) + '</span><b class="num">' + fmt(x.v) + "</b></a>"; }).join("") + "</div>";
+  // With a label, the list ends in its subtotal.
+  function subRows(list, ym, label) {
+    return '<div class="subs">' + list.map(function (x) { return '<a href="' + catHref(x.name, ym) + '"><span>' + esc(x.name) + '</span><b class="num">' + fmt(x.v) + "</b></a>"; }).join("") + (label ? '<div class="subtotal"><span>' + label + '</span><b class="num">' + fmt(total(list)) + "</b></div>" : "") + "</div>";
   }
   function bucketRow(key, name, cats, by, lim, ym) {
     var list = cats.map(function (c) { return { name: c, v: by[c] || 0 }; }).filter(function (x) { return cats.length === 1 || Math.abs(x.v) >= 0.5; }).sort(byValue);

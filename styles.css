@@ -243,6 +243,7 @@ a.card.row { display: flex; }
 .row .s.wrap { white-space: normal; }
 .subs { padding: 0 14px 8px; }
 .subs a { min-height: 44px; padding-left: 12px; display: flex; align-items: center; justify-content: space-between; font-size: 14px; color: var(--ink); border-top: 1px solid var(--line2); }
+.subs .subtotal { min-height: 44px; padding-left: 12px; display: flex; align-items: center; justify-content: space-between; font-size: 14px; font-weight: 700; border-top: 1px solid var(--line); }
 .chart-h { margin-bottom: 12px; display: flex; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--sub); }
 .bars.limited { position: relative; }
 .bars.limited .v { position: relative; z-index: 1; padding: 0 3px; line-height: 1.1; background: var(--card); }
