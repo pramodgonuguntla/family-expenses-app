@@ -27,6 +27,17 @@
   var OWNERS = ["Pramod", "Shruthi", "Hanu", "Joint"];
   var CAT_GROUPS = ["Monthly", "Investments", "Business", "Insurance", "Subscriptions", "Donations", "Income", "Other"];
   var NOT_PICKABLE = { "Transfer": 1, "Opening": 1, "To Be Solved": 1, "Uncategorized": 1, "": 1 };
+  // Everyday spending is what the monthly limit covers. The categories below are
+  // money out too, but are shown on their own; every other one is everyday.
+  var LIMITS = { total: 85000, food: 21000, shopping: 12000, commute: 8500, subs: 5000, mobile: 3800 };
+  var BUCKETS = [
+    { key: "food", name: "Food and grocery", cats: ["Food", "Grocery"] },
+    { key: "shopping", name: "Shopping", cats: ["Shopping"] },
+    { key: "commute", name: "Commute", cats: ["Commute"] },
+    { key: "subs", name: "Subscriptions", cats: ["Subscription"] },
+    { key: "mobile", name: "Mobile and internet", cats: ["Mobile"] }
+  ];
+  var ONE_OFF = { "Travel": 1, "Education": 1, "Tax": 1, "Rent": 1 };
   var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   var MONTH_FULL = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -36,7 +47,7 @@
   var P = load(PREF_KEY, { lastAccount: null });
   var sync = { busy: false, offline: false, error: null, refreshing: false, flushes: 0 };
   var ui = {
-    spendYm: null, spendMode: "spend", spendAll: false,
+    spendYm: null, spendOpen: {},
     catSort: "date", catSum: false, catYm: null,
     acctTab: "bank", expanded: {}, openMonths: {}, entriesShown: 60,
     fixOpen: null, rec: { acct: null, value: "", result: null },
@@ -147,8 +158,10 @@
     accounts.forEach(function (a) { if (a.type === "card") cards += a.balance; else bank += a.balance; });
     var invTotal = inv.reduce(function (s, i) { return s + (i.value || 0); }, 0);
     var loanTotal = loans.reduce(function (s, l) { return s + (l.outstanding || 0); }, 0);
+    var groupOf = {};
+    cats.forEach(function (c) { groupOf[c.name] = c.group_name; });
     memo = {
-      txns: txns, accounts: accounts, loanNames: loanNames,
+      groupOf: groupOf, txns: txns, accounts: accounts, loanNames: loanNames,
       // Loan ledgers stay out of spending, except their Transfer rows: an EMI
       // recorded as a transfer from the bank must still net to zero.
       household: txns.filter(function (t) { return !loanNames[t.account] || catOf(t) === "Transfer"; }), cats: cats, inv: inv, loans: loans, lastEntry: lastEntry,
@@ -175,6 +188,78 @@
       spent: spend.reduce(function (s, c) { return s - c.net; }, 0),
       earned: income.reduce(function (s, c) { return s + c.net; }, 0)
     };
+  }
+  // Which part of the Spent screen a category belongs to.
+  function kindOf(cat) {
+    if (cat === "Home Loan") return "loan";
+    if (ONE_OFF[cat]) return "oneoff";
+    var g = M().groupOf[cat];
+    if (g === "Transfer" || cat === "Transfer") return "transfer";
+    if (g === "Income" || cat === "Opening") return "income";
+    if (g === "Insurance") return "insurance";
+    if (g === "Investments") return "invest";
+    if (g === "Business" || g === "Other") return "oneoff";
+    return "everyday";
+  }
+  // One month split the way the Spent screen shows it. Categories are summed
+  // NET, so a refund lowers its own category. Amounts here are positive = out.
+  function spentStats(ym, uptoDay) {
+    var by = {}, out = { everyday: 0, insurance: 0, invest: 0, transfer: 0, cats: {}, oneoff: [], income: [] };
+    M().household.forEach(function (t) {
+      if (ymOf(t.date) !== ym || (uptoDay && +t.date.slice(8, 10) > uptoDay)) return;
+      var c = catOf(t); by[c] = (by[c] || 0) - t.amount;
+    });
+    Object.keys(by).forEach(function (c) {
+      var k = kindOf(c), v = by[c];
+      if (k === "everyday") { out.everyday += v; out.cats[c] = v; }
+      else if (k === "insurance" || k === "invest" || k === "transfer") out[k] += v;
+      else if (k !== "loan" && v > 0.5) out.oneoff.push({ name: c, v: v });
+      else if (k !== "loan" && v < -0.5) out.income.push({ name: c, v: -v });
+    });
+    out.oneoff.sort(byValue); out.income.sort(byValue);
+    return out;
+  }
+  function byValue(a, b) { return b.v - a.v; }
+  function total(list) { return list.reduce(function (s, x) { return s + x.v; }, 0); }
+  // EMIs come from the loan ledgers, which also split interest from principal.
+  function emiStats(ym) {
+    var by = {}, out = { paid: 0, interest: 0, principal: 0, unknown: 0, loans: [], due: [] };
+    var prev = addYm(ym, -1), last = {};
+    M().txns.forEach(function (t) {
+      if (!M().loanNames[t.account]) return;
+      var c = catOf(t), m = ymOf(t.date);
+      var pay = t.amount > 0 && c !== "Opening" && c !== "Disbursement";
+      if (m === prev && pay && c !== "Transfer") last[t.account] = last[t.account] && last[t.account].amount > t.amount ? last[t.account] : t;
+      if (m !== ym) return;
+      var l = by[t.account] = by[t.account] || { name: t.account, paid: 0, interest: 0 };
+      if (pay) l.paid += t.amount;
+      else if (c === "Interest") l.interest -= t.amount;
+    });
+    M().loans.forEach(function (x) {
+      var l = by[x.name];
+      if (l && l.paid) {
+        out.loans.push(l); out.paid += l.paid; out.interest += l.interest;
+        if (l.interest) out.principal += l.paid - l.interest; else out.unknown += l.paid;
+      } else if (last[x.name] && x.outstanding > 0) {
+        out.due.push({ name: x.name, amount: last[x.name].amount, day: Math.min(+last[x.name].date.slice(8, 10), daysIn(ym)) });
+      }
+    });
+    out.loans.sort(function (a, b) { return b.paid - a.paid; });
+    return out;
+  }
+  function daysIn(ym) { return new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate(); }
+  function limits() { return Object.assign({}, LIMITS, P.limits); }
+  // Accounts used often until recently, then silent: the month may be incomplete.
+  function quietAccounts() {
+    var today = todayIso(), out = [];
+    var back = function (iso, n) { var d = new Date(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10) - n); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); };
+    M().accounts.forEach(function (a) {
+      var last = M().lastEntry[a.name];
+      if (!last || last > back(today, 10) || last < back(today, 45)) return;
+      var from = back(last, 30), n = M().txns.filter(function (t) { return t.account === a.name && t.date >= from; }).length;
+      if (n >= 8) out.push({ name: a.name, last: last });
+    });
+    return out.sort(function (a, b) { return a.last < b.last ? -1 : 1; });
   }
   function health() {
     var transfer = 0, tbs = 0, tbsSum = 0, uncat = 0, uncatSum = 0;
@@ -366,9 +451,9 @@
       return;
     }
     var r = parseRoute();
-    var screens = { home: homeView, entries: entriesView, spending: spendingView, cat: categoryView, fix: fixView, accounts: accountsView, acct: accountView, reconcile: reconcileView, add: addView, edit: addView };
+    var screens = { home: homeView, entries: entriesView, spending: spendingView, emis: emisView, cat: categoryView, fix: fixView, accounts: accountsView, acct: accountView, reconcile: reconcileView, add: addView, edit: addView };
     var fn = screens[r.name] || homeView;
-    var tab = { home: "home", entries: "home", spending: "spending", cat: "spending", fix: "spending", accounts: "accounts", acct: "accounts", reconcile: "home" }[r.name];
+    var tab = { home: "home", entries: "home", spending: "spending", emis: "spending", cat: "spending", fix: "spending", accounts: "accounts", acct: "accounts", reconcile: "home" }[r.name];
     nav.hidden = r.name === "add" || r.name === "edit";
     document.body.classList.toggle("adding", nav.hidden);
     Array.prototype.forEach.call(nav.querySelectorAll("a"), function (a) { a.classList.toggle("on", a.dataset.tab === tab); });
@@ -408,12 +493,9 @@
 
   // ---------------------------------------------------------------- home
   function homeView() {
-    var m = M(), ym = curYm(), st = monthStats(ym), prev = monthStats(addYm(ym, -1)), h = health();
+    var m = M(), ym = curYm(), st = spentStats(ym), h = health();
     var now = new Date();
     var dateLine = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][now.getDay()] + ", " + now.getDate() + " " + MONTH_FULL[now.getMonth()];
-    var days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-    var pct = prev.spent ? Math.round(st.spent / prev.spent * 100) : 0;
-    var top = st.spend.slice(0, 4).map(function (c) { return "<span>" + esc(c.name) + "<b>" + fmt(-c.net).replace("−", "") + "</b></span>"; }).join("");
     var recent = m.household.slice(0, 4).map(function (t) { return txnRow(t, { hideToday: true }); }).join("");
     var todo = h.uncat + h.tbs, mismatch = Math.abs(h.transfer) >= 1;
     var todoText = [todo ? todo + (todo === 1 ? " entry" : " entries") + " to sort out" : "", mismatch ? "transfers don't match" : ""].filter(Boolean).join(", ");
@@ -425,11 +507,8 @@
       tile("#/accounts?tab=bank", "Bank", m.bank) + tile("#/accounts?tab=inv", "Invested", m.invTotal) +
       tile("#/accounts?tab=bank", "Cards", m.cards) + tile("#/accounts?tab=loans", "Loans", -m.loanTotal) + "</div></div>" +
 
-      '<a class="card p" href="#/spending" style="display:flex;flex-direction:column;gap:10px;margin-top:12px;color:var(--ink)">' +
-      '<div style="display:flex;justify-content:space-between;align-items:baseline"><b>' + MONTH_FULL[now.getMonth()] + ' so far</b><span style="font-size:13px;font-weight:600;color:var(--accent)">Details ›</span></div>' +
-      '<div style="display:flex;align-items:baseline;gap:8px"><span class="num" style="font-size:30px;font-weight:700">' + fmt(st.spent) + '</span><span class="muted" style="font-size:13px">spent</span></div>' +
-      (prev.spent ? '<div class="bar"><i style="width:' + Math.min(100, pct) + '%"></i></div><span class="muted" style="font-size:13px">' + pct + "% of " + MONTH_FULL[now.getMonth() === 0 ? 11 : now.getMonth() - 1] + "'s " + fmt(prev.spent) + " · day " + now.getDate() + " of " + days + "</span>" : "") +
-      (top ? '<div class="kv">' + top + "</div>" : "") + "</a>" +
+      '<a class="card p spent" href="#/spending">' + spentHead(ym, st, true) +
+      '<span class="foot"><span>Loan EMIs and investments</span><b class="num">' + fmt(emiStats(ym).paid + st.invest) + "</b></span></a>" +
 
       (todoText ? '<a class="warnrow" href="' + (h.uncat && !h.tbs && !mismatch ? "#/fix" : "#/reconcile") + '"><span>' + todoText.charAt(0).toUpperCase() + todoText.slice(1) + "</span>Fix ›</a>"
         : '<a class="warnrow calm" href="#/reconcile"><span>Everything is sorted</span>Check a balance ›</a>') +
@@ -474,42 +553,124 @@
   }
 
   // ---------------------------------------------------------------- spending
+  // The everyday total against the monthly limit. Shared by Home and Spent.
+  function spentHead(ym, st, brief) {
+    var now = ym === curYm(), days = daysIn(ym), day = now ? +todayIso().slice(8, 10) : days;
+    var lim = limits().total, spent = st.everyday, left = lim - spent, gap = lim * day / days - spent;
+    var mon = ymShort(ym), over = left < 0, line;
+    if (over) line = "<b class=\"over\">" + fmt(-left) + " over the limit.</b>";
+    else if (now) line = "<b" + (gap < 0 ? ' class="over"' : "") + ">" + fmt(Math.abs(gap)) + (gap < 0 ? " above pace." : " below pace.") + "</b>";
+    else line = "<b>" + fmt(left) + " under the limit.</b>";
+    if (!brief && now) {
+      line += " The mark shows where day " + day + " should be.";
+      if (!over && days > day) line += " You have " + fmt(left) + " for the next " + (days - day === 1 ? "day." : days - day + " days.");
+    }
+    if (!brief && !now) line += " " + MONTH_FULL[+addYm(ym, -1).slice(5, 7) - 1] + " was " + fmt(spentStats(addYm(ym, -1)).everyday) + ".";
+    var cmp = "";
+    if (!brief && now) {
+      var p = addYm(ym, -1), upto = Math.min(day, daysIn(p)), was = spentStats(p, upto).everyday, d = Math.round(spent - was);
+      if (was) cmp = '<span class="foot">' + (d ? fmt(Math.abs(d)) + (d < 0 ? " less than " : " more than ") : "Same as ") + (upto > 1 ? "1 to " : "") + upto + " " + ymShort(p) + "</span>";
+    }
+    return '<span class="muted" style="font-size:14px">Everyday spending, ' + (now ? (day > 1 ? "1 to " : "") + day + " " + mon : "full month") + "</span>" +
+      '<span class="fig"><span class="num" style="font-size:' + (brief ? 30 : 38) + 'px">' + fmt(spent) + '</span><span class="muted">of ' + fmt(lim) + "</span></span>" +
+      '<span class="pace"><span class="bar"><i class="' + (over ? "over" : "") + '" style="width:' + Math.max(0, Math.min(100, spent / lim * 100)) + '%"></i></span>' + (now ? '<i class="mark" style="left:' + (day / days * 100) + '%"></i>' : "") + "</span>" +
+      '<span class="line">' + line + "</span>" + cmp;
+  }
+
   function spendingView() {
-    var cur = curYm();
-    var ym = ui.spendYm || cur;
+    var cur = curYm(), ym = ui.spendYm || cur, now = ym === cur;
     var end = ym > addYm(cur, -6) ? cur : addYm(ym, 5);
     var months = []; for (var i = 5; i >= 0; i--) months.push(addYm(end, -i));
-    var totals = months.map(function (x) { return monthStats(x).spent; });
-    var max = Math.max.apply(null, totals.concat([1]));
-    var st = monthStats(ym), prev = monthStats(addYm(ym, -1));
-    var h = health();
-    var isSpend = ui.spendMode === "spend";
-    var list = isSpend ? st.spend : st.income;
-    var prevBy = prev.by;
-    var shown = ui.spendAll ? list : list.slice(0, 10);
-    var top = list.length ? Math.abs(list[0].net) : 1;
-    var rows = shown.map(function (c) {
-      var a = Math.abs(c.net), p = Math.abs(prevBy[c.name] || 0), d = a - p, dl = "", cls = "";
-      if (p && Math.abs(d) >= 1) { dl = (d > 0 ? "▲ " : "▼ ") + "₹" + inr(d); cls = (d > 0) === isSpend ? "up" : "down"; }
-      else if (p) dl = "same";
-      return '<a class="catrow" href="#/cat/' + encodeURIComponent(c.name) + "?ym=" + ym + '"><span class="top"><span class="n">' + esc(c.name) + '</span><span class="a">₹' + inr(a) + '</span><span class="dl ' + cls + '">' + dl + "</span></span>" +
-        '<span class="bar thin"><i style="width:' + Math.max(2, Math.round(a / top * 100)) + "%;background:" + (c.name === "Uncategorized" ? "#D9A441" : isSpend ? "var(--accent)" : "var(--ok)") + '"></i></span></a>';
+    var totals = months.map(function (x) { return Math.max(0, spentStats(x).everyday); });
+    var st = spentStats(ym), emi = emiStats(ym), lim = limits(), h = health();
+    var max = Math.max.apply(null, totals.concat([lim.total])), BH = 78;
+
+    var warn = "", quiet = now ? quietAccounts() : [];
+    if (quiet.length) warn += '<a class="warnrow" href="#/acct/' + encodeURIComponent(quiet[0].name) + '"><span>' + esc(quiet[0].name) + " has no entries after " + dayMon(quiet[0].last) + (quiet.length > 1 ? ", and " + (quiet.length - 1) + " more " + (quiet.length === 2 ? "account is" : "accounts are") + " behind" : "") + ", so this may be low</span>Check ›</a>";
+    if (Math.abs(st.transfer) >= 1) warn += '<a class="warnrow" href="#/reconcile"><span>' + fmt(Math.abs(st.transfer)) + " of transfers have no matching entry</span>Check ›</a>";
+    if (h.uncat) warn += '<a class="warnrow" href="#/fix"><span>' + h.uncat + (h.uncat === 1 ? " entry" : " entries") + " without a category</span>Fix ›</a>";
+
+    var used = {}, limSum = 0;
+    var rows = BUCKETS.map(function (b) {
+      b.cats.forEach(function (c) { used[c] = 1; });
+      limSum += lim[b.key];
+      return bucketRow(b.key, b.name, b.cats, st.cats, lim[b.key], ym);
+    });
+    var rest = Object.keys(st.cats).filter(function (c) { return !used[c]; });
+    rows.push(bucketRow("rest", "Everything else", rest, st.cats, Math.max(0, lim.total - limSum), ym));
+
+    var emiSub = "";
+    if (now && emi.due.length) emiSub = esc(emi.due[0].name) + " " + fmt(emi.due[0].amount) + (emi.due[0].day >= +todayIso().slice(8, 10) ? " is due on " + emi.due[0].day + " " + ymShort(ym) : " isn't entered yet") + (emi.due.length > 1 ? ", and " + (emi.due.length - 1) + " more" : "");
+    else if (emi.interest) emiSub = fmt(emi.interest) + " of this was interest";
+    else if (!emi.paid) emiSub = "Nothing this month";
+    var apart = sepRow("#/emis?ym=" + ym, "Loan EMIs", emiSub, emi.paid) +
+      sepRow(catLink(ym, "invest", "Investment"), "Investments", st.invest ? "" : "Nothing this month", st.invest) +
+      sepRow(catLink(ym, "insurance", "Insurance"), "Insurance", st.insurance ? "" : "Nothing this month", st.insurance) +
+      openRow("oneoff", "Travel and one-offs", st.oneoff, ym);
+
+    return '<div class="head"><h1>Spent</h1><button type="button" class="pill-btn" data-act="allcats">' + icon("search") + "All categories</button></div>" +
+      '<div class="mswitch"><button type="button" data-act="month" data-d="-1" aria-label="Previous month">‹</button><b>' + ymLong(ym) + '</b><button type="button" data-act="month" data-d="1" aria-label="Next month"' + (now ? " disabled" : "") + ">›</button></div>" +
+      '<div class="card p spent">' + spentHead(ym, st) + "</div>" + warn +
+      '<div class="sect"><h2>Everyday</h2><button type="button" data-act="limits">Change limits</button></div><div class="card list">' + rows.join("") + "</div>" +
+      '<div class="sect"><h2>Paid separately</h2><span class="muted" style="font-size:13px">not in the ' + fmt(st.everyday) + '</span></div><div class="card list">' + apart + "</div>" +
+      '<div class="card p" style="margin-top:12px"><div class="chart-h"><span>Everyday, last 6 months</span><span>line = ' + fmt(lim.total) + ' limit</span></div><div class="bars limited">' + months.map(function (x, k) {
+        return '<button type="button" data-act="pickmonth" data-ym="' + x + '" class="' + (x === ym ? "on" : "") + '" aria-label="' + ymLong(x) + ", " + fmt(totals[k]) + '"><span class="v">' + fmtK(totals[k]) + '</span><span class="b" style="height:' + Math.round(totals[k] / max * BH) + 'px"></span><span class="m">' + ymShort(x) + "</span></button>";
+      }).join("") + '<i class="limit" style="bottom:' + (24 + Math.round(lim.total / max * BH)) + 'px"></i></div></div>' +
+      (st.income.length ? '<div class="card list" style="margin-top:12px">' + openRow("income", "Money in", st.income, ym) + "</div>" : "");
+  }
+  function catHref(c, ym) { return "#/cat/" + encodeURIComponent(c) + "?ym=" + ym; }
+  // The category of this kind with entries in the month, or the usual one.
+  function catLink(ym, kind, usual) {
+    var t = M().household.filter(function (x) { return ymOf(x.date) === ym && kindOf(catOf(x)) === kind; })[0];
+    return catHref(t ? catOf(t) : usual, ym);
+  }
+  function sepRow(href, name, sub, v) {
+    return '<a class="row" href="' + href + '"><span class="grow"><span class="t">' + name + "</span>" + (sub ? '<span class="s wrap">' + sub + "</span>" : "") + '</span><span class="amt">' + fmt(v) + '</span><span class="chev">›</span></a>';
+  }
+  // A row that opens to show the categories inside it.
+  function openRow(key, name, list, ym) {
+    if (!list.length) return "";
+    var open = ui.spendOpen[key];
+    return '<div><button type="button" class="row" data-act="spendopen" data-key="' + key + '" aria-expanded="' + !!open + '"><span class="grow"><span class="t">' + name + '</span><span class="s">' + esc(list.map(function (x) { return x.name; }).join(", ")) + '</span></span><span class="amt' + (key === "income" ? " pos" : "") + '">' + fmt(total(list)) + '</span><span class="chev">' + (open ? "▾" : "▸") + "</span></button>" + (open ? subRows(list, ym, key === "income" ? "Total money in" : "Total") : "") + "</div>";
+  }
+  // With a label, the list ends in its subtotal.
+  function subRows(list, ym, label) {
+    return '<div class="subs">' + list.map(function (x) { return '<a href="' + catHref(x.name, ym) + '"><span>' + esc(x.name) + '</span><b class="num">' + fmt(x.v) + "</b></a>"; }).join("") + (label ? '<div class="subtotal"><span>' + label + '</span><b class="num">' + fmt(total(list)) + "</b></div>" : "") + "</div>";
+  }
+  function bucketRow(key, name, cats, by, lim, ym) {
+    var list = cats.map(function (c) { return { name: c, v: by[c] || 0 }; }).filter(function (x) { return cats.length === 1 || Math.abs(x.v) >= 0.5; }).sort(byValue);
+    var v = total(list), over = Math.round(v) > lim, open = ui.spendOpen[key];
+    var body = '<span class="top"><span class="n">' + name + '</span><span class="a">' + fmt(v) + '</span><span class="dl' + (over ? " over" : "") + '">' + (over ? fmt(v - lim) + " over " : "of ") + fmt(lim) + "</span></span>" +
+      '<span class="bar thin"><i class="' + (over ? "over" : "") + '" style="width:' + (v <= 0 ? 0 : lim ? Math.max(2, Math.min(100, v / lim * 100)) : 100) + '%"></i></span>';
+    if (cats.length === 1) return '<a class="catrow" href="' + catHref(cats[0], ym) + '">' + body + "</a>";
+    return '<div><button type="button" class="catrow" data-act="spendopen" data-key="' + key + '" aria-expanded="' + !!open + '">' + body + "</button>" + (open ? subRows(list, ym) || "" : "") + "</div>";
+  }
+
+  // ---------------------------------------------------------------- loan EMIs
+  function emisView(r) {
+    var ym = r.q.ym || ui.spendYm || curYm(), e = emiStats(ym);
+    var split = function (i, p, u) { return '<span class="split">' + (i > 0 ? '<i class="int" style="flex:' + i + '"></i>' : "") + (p > 0 ? '<i class="pri" style="flex:' + p + '"></i>' : "") + (u > 0 ? '<i style="flex:' + u + '"></i>' : "") + "</span>"; };
+    var rows = e.loans.map(function (l) {
+      var pr = l.paid - l.interest;
+      return '<a class="catrow" href="#/acct/' + encodeURIComponent(l.name) + '"><span class="top"><span class="n">' + esc(l.name) + '</span><span class="a">' + fmt(l.paid) + "</span></span>" +
+        (l.interest ? split(l.interest, pr, 0) + '<span class="ends"><span>Interest ' + fmt(l.interest) + "</span><span>Principal " + fmt(pr) + "</span></span>"
+          : split(0, 0, 1) + '<span class="ends"><span>Interest isn\'t entered yet</span></span>') + "</a>";
     }).join("");
-    var compare = prev.spent ? ymLong(addYm(ym, -1)).split(" ")[0] + " was " + fmt(prev.spent) + " · " + (st.spent <= prev.spent ? Math.round((1 - st.spent / prev.spent) * 100) + "% lower" : Math.round((st.spent / prev.spent - 1) * 100) + "% higher") : "";
-    return '' +
-      '<div class="head"><h1>Spending</h1><button type="button" class="pill-btn" data-act="allcats">' + icon("search") + "All categories</button></div>" +
-      '<div class="mswitch"><button type="button" data-act="month" data-d="-1" aria-label="Previous month">‹</button><b>' + ymLong(ym) + '</b><button type="button" data-act="month" data-d="1" aria-label="Next month"' + (ym >= cur ? " disabled" : "") + ">›</button></div>" +
-      '<div class="card p" style="margin-top:12px;display:flex;flex-direction:column;gap:12px">' +
-      '<div style="display:flex;justify-content:space-between;align-items:flex-end"><div><div class="muted" style="font-size:13px">Spent</div><div class="num" style="font-size:32px;font-weight:700">' + fmt(st.spent) + "</div></div>" +
-      '<div style="text-align:right"><div class="muted" style="font-size:13px">Income</div><div class="num pos" style="font-size:18px;font-weight:700">' + fmtSigned(st.earned) + "</div></div></div>" +
-      (compare ? '<span class="muted" style="font-size:13px">' + compare + "</span>" : "") +
-      '<div class="bars">' + months.map(function (x, k) {
-        return '<button type="button" data-act="pickmonth" data-ym="' + x + '" class="' + (x === ym ? "on" : "") + '" aria-label="' + ymLong(x) + '"><span class="v">' + fmtK(totals[k]) + '</span><span class="b" style="height:' + Math.round(totals[k] / max * 78) + 'px"></span><span class="m">' + ymShort(x) + "</span></button>";
-      }).join("") + "</div></div>" +
-      '<div class="pad" style="margin-top:14px"><div class="seg"><button type="button" data-act="mode" data-m="spend" class="' + (isSpend ? "on" : "") + '">Spend</button><button type="button" data-act="mode" data-m="income" class="' + (isSpend ? "" : "on") + '">Income</button></div></div>' +
-      (isSpend && h.uncat ? '<a class="warnrow" href="#/fix"><span>' + h.uncat + (h.uncat === 1 ? " entry" : " entries") + " without a category</span>Fix ›</a>" : "") +
-      '<div class="card list" style="margin-top:12px">' + (rows || '<div class="empty">Nothing recorded in ' + ymLong(ym) + "</div>") +
-      (list.length > 10 ? '<button type="button" class="more-btn" data-act="spendall">' + (ui.spendAll ? "Show fewer" : "Show " + (list.length - 10) + " more") + "</button>" : "") + "</div>";
+    var due = e.due.map(function (d) { return '<div class="row"><span class="grow"><span class="t">' + esc(d.name) + '</span><span class="s">Last month: ' + d.day + " " + ymShort(addYm(ym, -1)) + '</span></span><span class="amt muted">' + fmt(d.amount) + "</span></div>"; }).join("");
+    return '<div class="pad" style="padding-top:8px"><a class="back" href="#/spending">' + icon("back") + "Spent</a></div>" +
+      '<div style="padding:0 20px"><h1 style="margin:0;font-size:26px">Loan EMIs</h1><div class="muted" style="font-size:14px">' + ymLong(ym) + "</div></div>" +
+      '<div class="card p spent"><span class="num" style="font-size:38px;font-weight:700">' + fmt(e.paid) + "</span>" + (e.paid ? split(e.interest, e.principal, e.unknown) : "") +
+      '<div class="halves"><div><span>Interest, gone for good</span><b class="num over">' + fmt(e.interest) + '</b></div><div><span>Principal, clears debt</span><b class="num" style="color:var(--accent)">' + fmt(e.principal) + "</b></div></div>" +
+      (e.unknown ? '<span class="foot">Interest isn\'t entered yet for ' + fmt(e.unknown) + " of these payments.</span>" : "") + "</div>" +
+      (rows ? '<div class="sect"><h2>By loan</h2></div><div class="card list">' + rows + "</div>" : '<div class="empty">No loan payments in ' + ymLong(ym) + "</div>") +
+      (due ? '<div class="sect"><h2>Not entered yet</h2></div><div class="card list">' + due + "</div>" : "");
+  }
+
+  function limitsSheet() {
+    var lim = limits();
+    return formSheet("Monthly limits", inp("lim-total", "All everyday spending (₹)", lim.total, "number") +
+      BUCKETS.map(function (b) { return inp("lim-" + b.key, b.name + " (₹)", lim[b.key], "number"); }).join("") +
+      '<span class="muted" style="font-size:13px">Whatever is left goes to Everything else.</span>', "savelimits", "", "Limits are kept on this phone only.");
   }
 
   function allCatsSheet(filter) {
@@ -574,7 +735,7 @@
     var by = ui.catSum ? "sum" : ui.catSort;
     var none = '<div class="card list" style="margin-top:12px"><div class="empty">Nothing in ' + ymLong(ym) + "</div></div>";
     return '' +
-      '<div class="pad" style="padding-top:8px"><a class="back" href="#/spending">' + icon("back") + "Spending</a></div>" +
+      '<div class="pad" style="padding-top:8px"><a class="back" href="#/spending">' + icon("back") + "Spent</a></div>" +
       '<div style="padding:0 20px"><h1 style="margin:0;font-size:24px">' + esc(name) + '</h1><div style="display:flex;align-items:baseline;flex-wrap:wrap;gap:0 8px"><b class="num' + (net > 0 ? " pos" : "") + '" style="font-size:30px">' + fmtOut(net) + '</b><span class="muted" style="font-size:14px">' + ymLong(ym) + ", " + list.length + (list.length === 1 ? " entry" : " entries") + "</span></div></div>" +
       '<div class="card p" style="margin-top:12px;display:flex;flex-direction:column;gap:10px">' + chart + "</div>" +
       '<div class="pad" style="margin-top:12px"><div class="seg">' + [["date", "By date"], ["value", "By amount"], ["sum", "By name"]].map(function (o) {
@@ -846,10 +1007,10 @@
     return '<div class="sheet"><div class="sheet-h"><b>Pick an account</b><button type="button" class="icon-btn" data-act="closesheet" aria-label="Close">' + icon("close") + "</button></div>" +
       '<div class="sheet-body"><div class="plain-list">' + M().accounts.concat(field === "acc" ? [] : M().loans).map(function (a) { return '<button type="button" class="row" data-act="pickeracct" data-f="' + field + '" data-v="' + esc(a.name) + '"><span class="grow"><span class="t">' + esc(a.name) + '</span><span class="s">' + esc(a.bucket || "") + '</span></span><span class="amt">' + fmt(a.balance) + "</span></button>"; }).join("") + "</div></div></div>";
   }
-  function formSheet(title, fields, submitAct, extra) {
+  function formSheet(title, fields, submitAct, extra, note) {
     return '<div class="sheet"><div class="sheet-h"><b>' + esc(title) + '</b><button type="button" class="icon-btn" data-act="closesheet" aria-label="Close">' + icon("close") + "</button></div>" +
       '<div class="sheet-body">' + fields + '<button type="button" class="btn" data-act="' + submitAct + '">Save</button>' + (extra || "") +
-      '<span class="muted" style="font-size:13px">This saves straight to the Sheet, so it needs a connection.</span></div></div>';
+      '<span class="muted" style="font-size:13px">' + (note || "This saves straight to the Sheet, so it needs a connection.") + '</span></div></div>';
   }
   function sel(id, label, opts, val) { return '<label class="field">' + label + '<select id="' + id + '">' + opts.map(function (o) { return "<option" + (o === val ? " selected" : "") + ">" + esc(o) + "</option>"; }).join("") + "</select></label>"; }
   function inp(id, label, val, type) { return '<label class="field">' + label + '<input id="' + id + '" type="' + (type || "text") + '" value="' + esc(val == null ? "" : val) + '"' + (type === "number" ? ' inputmode="decimal"' : "") + "></label>"; }
@@ -865,10 +1026,21 @@
   var actions = {
     refresh: function () { sync.error = null; flush(); refresh(); },
     moreentries: function () { ui.entriesShown += 60; render(); },
-    month: function (el) { var cur = curYm(), ym = addYm(ui.spendYm || cur, +el.dataset.d); if (ym > cur) return; ui.spendYm = ym; ui.spendAll = false; render(); },
-    pickmonth: function (el) { ui.spendYm = el.dataset.ym; ui.spendAll = false; render(); },
-    mode: function (el) { ui.spendMode = el.dataset.m; ui.spendAll = false; render(); },
-    spendall: function () { ui.spendAll = !ui.spendAll; render(); },
+    month: function (el) { var cur = curYm(), ym = addYm(ui.spendYm || cur, +el.dataset.d); if (ym > cur) return; ui.spendYm = ym; render(); },
+    pickmonth: function (el) { ui.spendYm = el.dataset.ym; render(); },
+    spendopen: function (el) { ui.spendOpen[el.dataset.key] = !ui.spendOpen[el.dataset.key]; render(); },
+    limits: function () { openSheet(limitsSheet()); },
+    savelimits: function () {
+      var next = {}, bad = false, parts = 0;
+      ["total"].concat(BUCKETS.map(function (b) { return b.key; })).forEach(function (k) {
+        var v = parseFloat(document.getElementById("lim-" + k).value);
+        if (!(v >= 0) || (k === "total" && !v)) bad = true;
+        next[k] = v; if (k !== "total") parts += v;
+      });
+      if (bad) { toast("Type an amount for each limit"); return; }
+      if (parts > next.total) { toast("The parts add up to " + fmt(parts) + ", more than the total"); return; }
+      P.limits = next; savePrefs(); closeSheet(); render();
+    },
     allcats: function () { openSheet(allCatsSheet("")); bindSearch("cat-search", "cat-list", function (v) { return allCatsSheet(v); }); },
     closesheet: function () { closeSheet(); },
     catmonth: function (el) { var r = parseRoute(); history.replaceState(null, "", "#/cat/" + encodeURIComponent(r.arg) + "?ym=" + el.dataset.ym); render(); },

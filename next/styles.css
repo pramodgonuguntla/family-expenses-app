@@ -4,7 +4,7 @@
   --line: #E6E4DE; --line2: #F0EEE9; --track: #ECEAE4; --seg: #E9E7E1; --seg-on: #FFFFFF;
   --hero: #0E3B39; --accent: #0E5E5A; --accent-ink: #0A4845; --accent-bg: #E2F0EF; --accent-line: #CFE3E1;
   --ok: #127A4A; --ok-bg: #E3F3EA; --warn: #8A5200; --warn-bg: #FFF1D9; --neg: #B3261E; --neg-bg: #FFF5F4;
-  --bar: #CFE3E1; --scrim: rgba(21,23,28,0.45);
+  --bar: #CFE3E1; --over: #B4540A; --scrim: rgba(21,23,28,0.45);
   --num: 'Bricolage Grotesque', Figtree, system-ui, sans-serif;
   color-scheme: light;
 }
@@ -14,7 +14,7 @@
     --line: #262A32; --line2: #20242B; --track: #262A32; --seg: #22262D; --seg-on: #3D4450;
     --hero: #133A38; --accent: #3FB7AE; --accent-ink: #7FD6CE; --accent-bg: #123331; --accent-line: #1E4A47;
     --ok: #5ED3A0; --ok-bg: #16302A; --warn: #F0B44C; --warn-bg: #33280F; --neg: #FF8A80; --neg-bg: #3A1D1B;
-    --bar: #1E4A47; --scrim: rgba(0,0,0,0.6);
+    --bar: #1E4A47; --over: #F0A05A; --scrim: rgba(0,0,0,0.6);
     color-scheme: dark;
   }
 }
@@ -226,3 +226,34 @@ a.card.row { display: flex; }
 .legend span { display: flex; align-items: center; gap: 6px; }
 .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 .legend .in { background: var(--ok); } .legend .out { background: var(--neg); }
+
+/* spent: everyday against the limit, EMIs split into interest and principal */
+.card.spent { margin-top: 12px; display: flex; flex-direction: column; gap: 12px; color: var(--ink); }
+.spent .fig { display: flex; align-items: baseline; gap: 8px; margin-top: -8px; }
+.spent .fig .num { font-weight: 700; line-height: 1.1; }
+.spent .line { font-size: 14px; line-height: 1.45; }
+.spent .foot { padding-top: 10px; border-top: 1px solid var(--line); font-size: 14px; color: var(--sub); display: flex; justify-content: space-between; gap: 10px; }
+.over { color: var(--over); }
+.bar > i.over { background: var(--over); }
+.pace { position: relative; display: block; }
+.pace .bar { display: block; }
+.pace .mark { position: absolute; top: -5px; width: 2px; height: 20px; margin-left: -1px; background: var(--ink); }
+.sect button { padding: 8px 0; border: none; background: none; font-size: 14px; font-weight: 600; color: var(--accent); }
+.catrow .dl.over { color: var(--over); }
+.row .s.wrap { white-space: normal; }
+.subs { padding: 0 14px 8px; }
+.subs a { min-height: 44px; padding-left: 12px; display: flex; align-items: center; justify-content: space-between; font-size: 14px; color: var(--ink); border-top: 1px solid var(--line2); }
+.subs .subtotal { min-height: 44px; padding-left: 12px; display: flex; align-items: center; justify-content: space-between; font-size: 14px; font-weight: 700; border-top: 1px solid var(--line); }
+.chart-h { margin-bottom: 12px; display: flex; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--sub); }
+.bars.limited { position: relative; }
+.bars.limited .v { position: relative; z-index: 1; padding: 0 3px; line-height: 1.1; background: var(--card); }
+.bars.limited .m { height: 18px; line-height: 18px; }
+.bars .limit { position: absolute; left: 0; right: 0; border-top: 1.5px dashed var(--ink); pointer-events: none; }
+.split { display: flex; gap: 2px; height: 10px; }
+.split i { border-radius: 5px; background: var(--track); }
+.split .int { background: var(--over); }
+.split .pri { background: var(--accent); opacity: 0.45; }
+.ends { display: flex; justify-content: space-between; font-size: 13px; color: var(--sub); }
+.halves { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.halves span { display: block; font-size: 13px; color: var(--sub); }
+.halves b { font-size: 20px; }
