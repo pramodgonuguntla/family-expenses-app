@@ -47,7 +47,7 @@
   var P = load(PREF_KEY, { lastAccount: null });
   var sync = { busy: false, offline: false, error: null, refreshing: false, flushes: 0 };
   var ui = {
-    spendYm: null, spendOpen: {},
+    spendYm: null, spendOpen: {}, billsYm: null,
     catSort: "date", catSum: false, catYm: null,
     acctTab: "bank", expanded: {}, openMonths: {}, entriesShown: 60,
     fixOpen: null, rec: { acct: null, value: "", result: null },
@@ -346,9 +346,9 @@
       if (!d.transactions) throw new Error("The Google side is older than this app. Run deploy.sh.");
       // A change was sent while this was loading: the result may predate it.
       if (sync.flushes !== startFlushes) { refresh(true); return; }
-      D = { accounts: d.accounts, categories: d.categories || [], investments: d.investments || [], loans: d.loans || [], transactions: d.transactions, at: Date.now() };
+      D = { accounts: d.accounts, categories: d.categories || [], investments: d.investments || [], loans: d.loans || [], transactions: d.transactions, payables: d.payables, at: Date.now() };
       save(CACHE_KEY, D); memo = null;
-      sync.offline = false; sync.error = null;
+      sync.offline = false; sync.error = null; sync.loaded = true;
       render();
     }).catch(function (err) {
       sync.refreshing = false;
@@ -377,6 +377,10 @@
       Q.shift(); sync.flushes++; sync.offline = false;
       if (res && res.error) { toast("Couldn't save to the Sheet: " + res.error); }
       else if (op.action === "delete_transaction") shiftAfterDelete(op.payload.account, op.payload.id);
+      else if (op.action === "mark_payable" && D && D.payables && D.payables.items) {
+        D.payables.items.forEach(function (p) { if (p.name === op.payload.name) p.marked = op.payload.date; });
+        save(CACHE_KEY, D);
+      }
       saveQ();
       if (Q.length) flush(); else { render(); refresh(true); }
     }).catch(function (err) {
@@ -451,9 +455,9 @@
       return;
     }
     var r = parseRoute();
-    var screens = { home: homeView, entries: entriesView, spending: spendingView, emis: emisView, cat: categoryView, fix: fixView, accounts: accountsView, acct: accountView, reconcile: reconcileView, add: addView, edit: addView };
+    var screens = { home: homeView, entries: entriesView, spending: spendingView, emis: emisView, cat: categoryView, fix: fixView, bills: billsView, accounts: accountsView, acct: accountView, reconcile: reconcileView, add: addView, edit: addView };
     var fn = screens[r.name] || homeView;
-    var tab = { home: "home", entries: "home", spending: "spending", emis: "spending", cat: "spending", fix: "spending", accounts: "accounts", acct: "accounts", reconcile: "home" }[r.name];
+    var tab = { home: "home", entries: "home", spending: "spending", emis: "spending", cat: "spending", fix: "spending", bills: "bills", accounts: "accounts", acct: "accounts", reconcile: "home" }[r.name];
     nav.hidden = r.name === "add" || r.name === "edit";
     document.body.classList.toggle("adding", nav.hidden);
     Array.prototype.forEach.call(nav.querySelectorAll("a"), function (a) { a.classList.toggle("on", a.dataset.tab === tab); });
@@ -779,6 +783,142 @@
       '<div class="card list" style="margin-top:14px">' + (rows || '<div class="empty">Nothing to fix</div>') + "</div>";
   }
 
+  // ---------------------------------------------------------------- bills
+  // What has to be paid in a month. Follows the same rules as the formulas in
+  // the sheet's Payables tab, so both say the same thing: change them together.
+  var BILL_GROUPS = [["Card", "Credit cards"], ["EMI", "Loan EMIs"], ["Household", "Household"], ["Subscription", "Subscriptions"], ["Savings", "Savings"], ["Yearly", "Yearly"]];
+  var UNPAID = { "Due soon": 1, "Upcoming": 1, "Not found": 1, "Awaiting data": 1, "Part paid": 1 };
+  function addDays(iso, n) { return new Date(Date.parse(iso) + n * 864e5).toISOString().slice(0, 10); }
+  function daysBetween(a, b) { return Math.round((Date.parse(b) - Date.parse(a)) / 864e5); }
+  function dayIn(ym, day) { return ym + "-" + pad(Math.min(day, daysIn(ym))); }
+
+  function payable(p, ym) {
+    if (p.due_months && p.due_months.toLowerCase().indexOf(ymShort(ym).toLowerCase()) === -1) return null;
+    var x = { p: p, amount: null, paid: 0, paidOn: "", check: "" };
+    var bills = D.payables.bills.filter(function (b) { return b.name === p.name && ymOf(b.due) === ym; });
+    var usualDue = dayIn(ym, p.due_day), card = p.amount_type === "Card bill", varies = p.amount_type === "Varies";
+    x.due = bills.length ? bills.map(function (b) { return b.due; }).sort().pop() : usualDue;
+    if (bills.length) x.amount = bills.reduce(function (s, b) { return s + b.amount; }, 0);
+    else if (!card) x.amount = p.usual;
+    // One month long, starting a few days before the due day, so two months never share a payment.
+    x.from = addDays(usualDue, -p.days_early);
+    x.to = addDays(dayIn(addYm(ym, 1), +usualDue.slice(8)), -p.days_early - 1);
+
+    var words = null, sum = 0;
+    try { words = p.account ? new RegExp(p.words, "i") : null; } catch (e) { /* a mistyped search finds nothing */ }
+    M().txns.forEach(function (t) {
+      if (!words || t.account !== p.account || t.date < x.from || t.date > x.to) return;
+      if (p.money === "in" ? t.amount <= 0 : t.amount >= 0) return;
+      if (!words.test((t.details || "") + "|" + (t.category || ""))) return;
+      sum += t.amount;
+      if (t.date > x.paidOn) x.paidOn = t.date;
+    });
+    x.paid = Math.abs(sum);
+
+    var marked = p.marked, till = M().lastEntry[p.pay_from], today = todayIso();
+    Q.forEach(function (o) { if (o.action === "mark_payable" && o.payload.name === p.name) { marked = o.payload.date; x.pending = true; } });
+    x.markedNow = marked;
+    if (x.amount === 0) x.status = "Nothing to pay";
+    else if (x.paid > 0 && (x.amount === null || varies || x.paid >= x.amount - 1)) x.status = "Paid";
+    else if (marked && marked >= x.from && marked <= x.to) { x.status = "Marked paid"; if (!x.paid) x.paidOn = marked; }
+    else if (x.paid > 0) x.status = "Part paid";
+    else if (card && x.amount === null) x.status = "No bill entered";
+    else if (today > x.due) x.status = till && till < x.due ? "Awaiting data" : "Not found";
+    else x.status = daysBetween(today, x.due) <= 7 ? "Due soon" : "Upcoming";
+    x.done = x.status === "Paid" || x.status === "Marked paid";
+    x.left = !UNPAID[x.status] ? 0 : (x.amount || 0) - (x.status === "Part paid" ? x.paid : 0);
+
+    var notes = [];
+    if (x.status === "Paid" && x.amount !== null && !varies && x.paid - x.amount > 1) notes.push(fmt(x.paid - x.amount) + " more than expected");
+    if (x.status === "Paid" && card && x.amount === null) notes.push("bill not entered, so the amount isn't checked");
+    if (x.status === "Part paid") notes.push(fmt(x.amount - x.paid) + " short");
+    if (x.paidOn && !varies && p.type !== "Subscription" && daysBetween(x.due, x.paidOn) > 2) notes.push("paid " + daysBetween(x.due, x.paidOn) + " days late");
+    if (x.status === "Awaiting data") notes.push(p.pay_from + " has no entries after " + dayMon(till));
+    if (x.status === "Not found") notes.push(card ? "no payment on this card yet; it may be inside a combined CRED payment" : "no payment found yet");
+    x.check = notes.join(", ");
+    return x;
+  }
+  function payablesOf(ym) { return D.payables.items.map(function (p) { return payable(p, ym); }).filter(Boolean); }
+
+  function billRow(x) {
+    var p = x.p, late = x.status === "Not found" || x.status === "Part paid", from = p.pay_from ? ", from " + esc(p.pay_from) : "";
+    var sub = x.status === "Nothing to pay" ? "Nothing to pay" :
+      x.done ? (x.status === "Paid" ? "Paid " : "Ticked as paid ") + dayMon(x.paidOn) :
+      (x.status === "Due soon" && x.due === todayIso() ? "Due today" : "Due " + dayMon(x.due)) + from;
+    if (x.check) sub += ". " + esc(x.check.charAt(0).toUpperCase() + x.check.slice(1));
+    var amt = x.paid && x.status !== "Part paid" ? fmt(x.paid) : x.amount === null ? '<span class="muted">' + (p.amount_type === "Card bill" ? "No bill yet" : "Not known") + "</span>" : fmt(x.amount);
+    var tick = x.status === "Paid" || x.status === "Nothing to pay" ? '<span class="tick on still">' + icon("check") + "</span>" :
+      '<button type="button" class="tick' + (x.done ? " on" : "") + '" data-act="tick" data-name="' + esc(p.name) + '" aria-pressed="' + x.done + '" aria-label="' + esc(p.name) + ' paid"><i>' + (x.done ? icon("check") : "") + "</i></button>";
+    return '<div class="row bill' + (x.done || x.status === "Nothing to pay" ? " done" : "") + '">' + tick +
+      '<button type="button" class="bill-b" data-act="billinfo" data-name="' + esc(p.name) + '"><span class="grow"><span class="t">' + esc(p.name) + '</span><span class="s wrap' + (late ? " over" : "") + '">' + sub + "</span></span>" +
+      '<span class="amt">' + amt + (x.pending ? '<small class="pending">Waiting to sync</small>' : "") + "</span></button></div>";
+  }
+
+  function billsView() {
+    var cur = curYm(), ym = ui.billsYm || cur, head = '<div class="head"><h1>Bills</h1><button id="sync" class="sync" type="button" data-act="refresh"></button></div>';
+    var P0 = D.payables;
+    if (!P0 || P0.error) {
+      // The main app shares this phone's copy of the data and may have saved it without the bills.
+      var msg = P0 ? "The Payables tab couldn't be read: " + esc(P0.error) :
+        sync.loaded ? "Bills aren't connected yet. Run deploy.sh on the Mac once, then open this tab again." :
+        sync.offline || sync.error ? "Couldn't load your bills. Tap the button above to try again." : "Loading your bills…";
+      return head + '<div class="empty">' + msg + "</div>";
+    }
+    var list = payablesOf(ym), left = 0, paid = 0, noBill = 0, real = 0, done = 0, check = 0;
+    list.forEach(function (x) {
+      left += x.left;
+      paid += x.status === "Marked paid" && !x.paid ? x.amount || 0 : x.paid;
+      if (x.status === "No bill entered") noBill++;
+      else if (x.status !== "Nothing to pay") { real++; if (x.done) done++; }
+      if (x.status === "Not found" || x.status === "Awaiting data" || x.status === "Part paid") check++;
+    });
+    var next = list.filter(function (x) { return x.status === "Due soon" || x.status === "Upcoming"; }).sort(byDue)[0];
+    var line = next ? "Next is " + esc(next.p.name) + ", " + (next.due === todayIso() ? "due today" : "due " + dayMon(next.due)) + "." : left ? "" : "Everything with a bill is paid.";
+    if (check) line += " " + (check === 1 ? "1 is past its due date with no full payment found." : check + " are past their due date with no full payment found.");
+    var groups = BILL_GROUPS.concat(list.some(function (x) { return !BILL_GROUPS.some(function (g) { return g[0] === x.p.type; }); }) ? [[null, "Other"]] : []).map(function (g) {
+      var rows = list.filter(function (x) { return g[0] ? x.p.type === g[0] : !BILL_GROUPS.some(function (k) { return k[0] === x.p.type; }); });
+      if (!rows.length) return "";
+      rows.sort(function (a, b) { return rank(a) - rank(b) || byDue(a, b); });
+      var due = rows.reduce(function (s, x) { return s + x.left; }, 0);
+      return '<div class="sect"><h2>' + g[1] + '</h2><span class="num muted">' + (due ? fmt(due) + " to pay" : rows.every(function (x) { return rank(x) === 2; }) ? "Paid" : "") + '</span></div><div class="card list">' + rows.map(billRow).join("") + "</div>";
+    }).join("");
+    return head +
+      '<div class="mswitch"><button type="button" data-act="billmonth" data-d="-1" aria-label="Previous month"' + (ym <= addYm(cur, -1) ? " disabled" : "") + '>‹</button><b>' + ymLong(ym) + '</b><button type="button" data-act="billmonth" data-d="1" aria-label="Next month"' + (ym >= addYm(cur, 11) ? " disabled" : "") + ">›</button></div>" +
+      '<div class="card p spent"><span class="muted" style="font-size:14px">Still to pay</span><span class="fig"><span class="num" style="font-size:38px">' + fmt(left) + "</span></span>" +
+      '<span class="bar"><i style="width:' + (real ? done / real * 100 : 0) + '%"></i></span>' + (line ? '<span class="line">' + line.trim() + "</span>" : "") +
+      '<span class="foot"><span>' + done + " of " + real + ' paid</span><b class="num">' + fmt(paid) + "</b></span>" +
+      (noBill ? '<span class="muted" style="font-size:13px">' + (noBill === 1 ? "1 card has" : noBill + " cards have") + " no bill entered, so the total leaves " + (noBill === 1 ? "it" : "them") + " out.</span>" : "") + "</div>" +
+      (groups || '<div class="empty">Nothing due this month</div>');
+  }
+  function byDue(a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : 0; }
+  function rank(x) { return x.done || x.status === "Nothing to pay" ? 2 : x.status === "No bill entered" ? 1 : 0; }
+  function findPayable(name, ym) { var p = D.payables.items.filter(function (i) { return i.name === name; })[0]; return p ? payable(p, ym || ui.billsYm || curYm()) : null; }
+  // The sheet keeps one tick per payable, so ticking a new month replaces the last one.
+  function replacesTick(x) {
+    var was = findPayable(x.p.name, addYm(ymOf(x.due), -1));
+    return was && was.status === "Marked paid" ? was.markedNow : "";
+  }
+  function markPaid(x, date) {
+    // Changing your mind before the first tap was sent: drop that one, keep only the last.
+    Q = Q.filter(function (o) { return o.inflight || o.action !== "mark_payable" || o.payload.name !== x.p.name; });
+    enqueue("mark_payable", { name: x.p.name, date: date }, date ? x.p.name + " ticked as paid" : x.p.name + " unticked");
+    render();
+  }
+  function billSheet(x) {
+    var p = x.p, today = todayIso(), old = replacesTick(x), early = today < x.from;
+    var kv = function (k, v) { return v ? '<div class="row"><span class="grow s">' + k + '</span><span class="amt">' + v + "</span></div>" : ""; };
+    var info = '<div class="plain-list">' + kv("Due", dayMon(x.due)) + kv(p.amount_type === "Card bill" ? "Bill" : "Amount", x.amount === null ? "Not entered" : fmt(x.amount)) + kv("Pay from", esc(p.pay_from)) +
+      (x.paid ? kv("Paid", fmt(x.paid) + " on " + dayMon(x.paidOn)) : "") + "</div>";
+    var note = [x.check && x.check.charAt(0).toUpperCase() + x.check.slice(1) + ".", p.notes].filter(Boolean).map(function (n) { return '<span class="muted" style="font-size:14px">' + esc(n) + "</span>"; }).join("");
+    var form = "";
+    if (x.status === "Marked paid") form = '<button type="button" class="btn ghost" data-act="untick" data-name="' + esc(p.name) + '">Remove the tick</button>';
+    else if (x.status !== "Paid" && x.status !== "Nothing to pay") form = early ? '<span class="muted" style="font-size:14px">You can tick this from ' + dayMon(x.from) + ".</span>" :
+      '<label class="field">Paid on<input id="bill-date" type="date" min="' + x.from + '" max="' + (today < x.to ? today : x.to) + '" value="' + (today <= x.to ? today : x.due) + '"></label>' +
+      (old ? '<span class="muted" style="font-size:14px">This replaces the tick from ' + dayMon(old) + ", which is the only record of that payment so far.</span>" : "") +
+      '<button type="button" class="btn" data-act="savetick" data-name="' + esc(p.name) + '">Tick as paid</button>';
+    return '<div class="sheet"><div class="sheet-h"><b>' + esc(p.name) + '</b><button type="button" class="icon-btn" data-act="closesheet" aria-label="Close">' + icon("close") + '</button></div><div class="sheet-body">' + info + note + form + "</div></div>";
+  }
+
   // ---------------------------------------------------------------- accounts
   function accountsView(r) {
     if (r.q.tab) { ui.acctTab = r.q.tab; }
@@ -1068,6 +1208,20 @@
     catsort: function (el) { ui.catSum = el.dataset.s === "sum"; if (!ui.catSum) ui.catSort = el.dataset.s; render(); },
     fixopen: function (el) { ui.fixOpen = ui.fixOpen === el.dataset.key ? null : el.dataset.key; render(); },
     fixpick: function (el) { setCategory(el.dataset.acc, el.dataset.id, el.dataset.cat); },
+    billmonth: function (el) { ui.billsYm = addYm(ui.billsYm || curYm(), +el.dataset.d); render(); },
+    billinfo: function (el) { var x = findPayable(el.dataset.name); if (x) openSheet(billSheet(x)); },
+    tick: function (el) {
+      var x = findPayable(el.dataset.name), today = todayIso(); if (!x) return;
+      if (x.status === "Marked paid") { markPaid(x, ""); return; }
+      if (today < x.from || today > x.to || replacesTick(x)) { openSheet(billSheet(x)); return; }
+      markPaid(x, today);
+    },
+    untick: function (el) { var x = findPayable(el.dataset.name); closeSheet(); if (x) markPaid(x, ""); },
+    savetick: function (el) {
+      var x = findPayable(el.dataset.name), v = document.getElementById("bill-date").value; if (!x) return;
+      if (!v || v < x.from || v > x.to || v > todayIso()) { toast("Pick a date from " + dayMon(x.from) + " to " + dayMon(todayIso() < x.to ? todayIso() : x.to)); return; }
+      closeSheet(); markPaid(x, v);
+    },
     acctab: function (el) { ui.acctTab = el.dataset.t; history.replaceState(null, "", "#/accounts"); render(); },
     togglegroup: function (el) {
       var c = P.closedGroups = P.closedGroups || {}, g = el.dataset.g;
