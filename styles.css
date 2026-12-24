@@ -189,7 +189,7 @@ body.adding #view { padding-bottom: 0; }
 .result.bad { background: var(--warn-bg); color: var(--warn); }
 
 /* nav */
-.nav { position: fixed; left: 50%; transform: translateX(-50%); bottom: 0; width: 100%; max-width: 480px; background: var(--card); border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(4, 1fr); padding-bottom: env(safe-area-inset-bottom); z-index: 10; }
+.nav { position: fixed; left: 50%; transform: translateX(-50%); bottom: 0; width: 100%; max-width: 480px; background: var(--card); border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(5, 1fr); padding-bottom: env(safe-area-inset-bottom); z-index: 10; }
 .nav a { height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 13px; font-weight: 600; color: var(--sub); }
 .nav a.on { color: var(--accent); }
 
@@ -271,3 +271,16 @@ a.card.row { display: flex; }
 .halves { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .halves span { display: block; font-size: 13px; color: var(--sub); }
 .halves b { font-size: 20px; }
+
+/* bills */
+.bill { padding: 0 14px 0 4px; gap: 0; }
+.tick { width: 48px; height: 48px; flex: none; padding: 0; border: none; background: none; display: flex; align-items: center; justify-content: center; }
+.tick > i, .tick.still { border-radius: 50%; }
+.tick > i { width: 26px; height: 26px; border: 2px solid var(--faint); display: flex; align-items: center; justify-content: center; }
+.tick.on > i { border-color: var(--ok); background: var(--ok); color: var(--card); }
+.tick svg { width: 16px; height: 16px; stroke-width: 3; }
+.tick.still { color: var(--ok); }
+.tick.still svg { width: 20px; height: 20px; stroke-width: 2.5; }
+.bill-b { flex: 1; min-width: 0; min-height: 56px; padding: 10px 0; border: none; background: none; text-align: left; display: flex; align-items: center; gap: 12px; }
+.bill.done .t, .bill.done .amt { color: var(--sub); font-weight: 600; }
+.bill .s.over { color: var(--over); }
