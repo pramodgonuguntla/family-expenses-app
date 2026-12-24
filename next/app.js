@@ -496,13 +496,15 @@
   }
 
   // ---------------------------------------------------------------- home
-  // Money that can be spent today: bank accounts, cash and wallets. The
-  // Floating Fund block tracks money set aside for investing, so it is left out.
+  // Money that can be spent today: bank accounts, cash and wallets. Left out
+  // and listed separately: the Floating Fund (already invested) and accounts
+  // in the Business group.
   function liquidStats() {
-    var o = { bank: 0, wallet: 0, floating: 0 };
+    var o = { bank: 0, wallet: 0, left: [] };
     M().accounts.forEach(function (a) {
       if (a.type === "card") return;
-      o[/^floating fund$/i.test(String(a.name).trim()) ? "floating" : a.type === "wallet" ? "wallet" : "bank"] += a.balance;
+      if (/^floating fund$/i.test(String(a.name).trim()) || a.bucket === "Business") { if (Math.abs(a.balance) >= 1) o.left.push(a); return; }
+      o[a.type === "wallet" ? "wallet" : "bank"] += a.balance;
     });
     o.total = o.bank + o.wallet;
     return o;
@@ -527,7 +529,7 @@
           tile("#/accounts?tab=bank", "Cards", m.cards) + tile("#/accounts?tab=bank", "After cards", lq.total + m.cards)
         : tile("#/accounts?tab=bank", "Bank", m.bank) + tile("#/accounts?tab=inv", "Invested", m.invTotal) +
           tile("#/accounts?tab=bank", "Cards", m.cards) + tile("#/accounts?tab=loans", "Loans", -m.loanTotal)) + "</div>" +
-      (liquid && Math.abs(lq.floating) >= 1 ? '<div class="note">Floating Fund, not counted: ' + fmt(lq.floating) + "</div>" : "") + "</div>" +
+      (liquid && lq.left.length ? '<div class="note">Not counted: ' + lq.left.map(function (a) { return esc(a.name) + " " + fmt(a.balance); }).join(", ") + "</div>" : "") + "</div>" +
 
       '<a class="card p spent" href="#/spending">' + spentHead(ym, st, true) +
       '<span class="foot"><span>Loan EMIs and investments</span><b class="num">' + fmt(emiStats(ym).paid + st.invest) + "</b></span></a>" +
