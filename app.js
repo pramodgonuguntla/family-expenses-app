@@ -492,8 +492,21 @@
   }
 
   // ---------------------------------------------------------------- home
+  // Money that can be spent today: bank accounts, cash and wallets. The
+  // Floating Fund block tracks money set aside for investing, so it is left out.
+  function liquidStats() {
+    var o = { bank: 0, wallet: 0, floating: 0 };
+    M().accounts.forEach(function (a) {
+      if (a.type === "card") return;
+      o[/^floating fund$/i.test(String(a.name).trim()) ? "floating" : a.type === "wallet" ? "wallet" : "bank"] += a.balance;
+    });
+    o.total = o.bank + o.wallet;
+    return o;
+  }
   function homeView() {
     var m = M(), ym = curYm(), st = spentStats(ym), h = health();
+    var liquid = P.homeBalance !== "net", lq = liquidStats();
+    var heroBtn = function (v, label, on) { return '<button type="button" data-act="homebalance" data-v="' + v + '" class="' + (on ? "on" : "") + '" aria-pressed="' + on + '">' + label + "</button>"; };
     var now = new Date();
     var dateLine = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][now.getDay()] + ", " + now.getDate() + " " + MONTH_FULL[now.getMonth()];
     var recent = m.household.slice(0, 4).map(function (t) { return txnRow(t, { hideToday: true }); }).join("");
@@ -503,9 +516,14 @@
     return '' +
       '<div class="greet"><h1 class="h">' + esc(dateLine) + '</h1><button id="sync" class="sync" type="button" data-act="refresh"></button></div>' +
 
-      '<div class="hero"><div class="l">Net worth</div><div class="big num">' + fmt(m.net) + '</div><div class="tiles">' +
-      tile("#/accounts?tab=bank", "Bank", m.bank) + tile("#/accounts?tab=inv", "Invested", m.invTotal) +
-      tile("#/accounts?tab=bank", "Cards", m.cards) + tile("#/accounts?tab=loans", "Loans", -m.loanTotal) + "</div></div>" +
+      '<div class="hero"><div class="hero-top"><span class="l">' + (liquid ? "Liquid funds" : "Net worth") + '</span><div class="hero-seg" role="group" aria-label="Balance to show">' +
+      heroBtn("liquid", "Liquid", liquid) + heroBtn("net", "Net worth", !liquid) + '</div></div><div class="big num">' + fmt(liquid ? lq.total : m.net) + '</div><div class="tiles">' +
+      (liquid
+        ? tile("#/accounts?tab=bank", "Bank", lq.bank) + tile("#/accounts?tab=bank", "Cash, wallets", lq.wallet) +
+          tile("#/accounts?tab=bank", "Cards", m.cards) + tile("#/accounts?tab=bank", "After cards", lq.total + m.cards)
+        : tile("#/accounts?tab=bank", "Bank", m.bank) + tile("#/accounts?tab=inv", "Invested", m.invTotal) +
+          tile("#/accounts?tab=bank", "Cards", m.cards) + tile("#/accounts?tab=loans", "Loans", -m.loanTotal)) + "</div>" +
+      (liquid && Math.abs(lq.floating) >= 1 ? '<div class="note">Floating Fund, not counted: ' + fmt(lq.floating) + "</div>" : "") + "</div>" +
 
       '<a class="card p spent" href="#/spending">' + spentHead(ym, st, true) +
       '<span class="foot"><span>Loan EMIs and investments</span><b class="num">' + fmt(emiStats(ym).paid + st.invest) + "</b></span></a>" +
@@ -1027,6 +1045,7 @@
   // ---------------------------------------------------------------- events
   var actions = {
     refresh: function () { sync.error = null; flush(); refresh(); },
+    homebalance: function (el) { P.homeBalance = el.dataset.v; savePrefs(); render(); },
     moreentries: function () { ui.entriesShown += 60; render(); },
     month: function (el) { var cur = curYm(), ym = addYm(ui.spendYm || cur, +el.dataset.d); if (ym > cur) return; ui.spendYm = ym; render(); },
     pickmonth: function (el) { ui.spendYm = el.dataset.ym; render(); },

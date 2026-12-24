@@ -84,7 +84,12 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .sync.wait { background: var(--warn-bg); color: var(--warn); }
 @keyframes pulse { 50% { opacity: 0.3; } }
 .hero { margin: 14px 16px 0; padding: 16px 18px; border-radius: 20px; background: var(--hero); color: #fff; }
-.hero .l { font-size: 13px; opacity: 0.8; }
+.hero .l { font-size: 14px; opacity: 0.85; }
+.hero-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.hero-seg { display: flex; padding: 3px; border-radius: 12px; background: rgba(0,0,0,0.25); }
+.hero-seg button { height: 38px; padding: 0 12px; border: none; border-radius: 9px; background: none; color: #D5E3E2; font-size: 14px; font-weight: 600; white-space: nowrap; }
+.hero-seg button.on { background: #fff; color: #0E3B39; }
+.hero .note { margin-top: 6px; font-size: 13px; opacity: 0.85; }
 .hero .big { font-size: 36px; font-weight: 700; }
 .tiles { margin-top: 10px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,0.18); display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
 .tiles a { min-height: 32px; color: #fff; display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 14px; }
